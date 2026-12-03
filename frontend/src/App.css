@@ -775,6 +775,159 @@ nav {
   color: #17212b;
 }
 
+.extraction-report,
+.source-evidence {
+  margin-top: 16px;
+}
+
+.extraction-stats {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+}
+
+.extraction-stats div,
+.page-group,
+.chunk-card,
+.source-card,
+.page-viewer-card {
+  background: #f8fafc;
+  border: 1px solid #e1e7ec;
+  border-radius: 8px;
+}
+
+.extraction-stats div {
+  padding: 12px;
+}
+
+.extraction-stats span,
+.chunk-card small,
+.source-card small,
+.page-group small,
+.page-viewer-card small,
+.chunk-explorer-header span {
+  display: block;
+  color: #718096;
+  font-size: 10px;
+  margin-top: 4px;
+}
+
+.extraction-stats strong,
+.chunk-card strong,
+.source-card strong,
+.page-group strong {
+  color: #17212b;
+  font-size: 13px;
+  word-break: break-word;
+}
+
+.extraction-report h4,
+.source-evidence h4,
+.chunk-explorer h4 {
+  margin: 18px 0 10px;
+  color: #17212b;
+  font-size: 14px;
+}
+
+.page-group,
+.chunk-card,
+.source-card {
+  padding: 12px 14px;
+  margin-top: 10px;
+}
+
+.page-group header,
+.chunk-card header,
+.source-card header,
+.chunk-explorer-header,
+.page-viewer-card header,
+.chunk-pager {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.page-group pre,
+.chunk-card pre,
+.source-card pre {
+  margin: 10px 0 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #273444;
+  max-height: 280px;
+  overflow: auto;
+}
+
+.chunk-search {
+  width: 100%;
+  border: 1px solid #d4dde5;
+  background: #f9fbfc;
+  border-radius: 8px;
+  padding: 11px 12px;
+  font-size: 12px;
+  color: #273444;
+}
+
+.chunk-pager {
+  margin-top: 12px;
+  align-items: center;
+}
+
+.text-btn {
+  border: 1px solid #d7e0e7;
+  background: #ffffff;
+  color: #17212b;
+  border-radius: 6px;
+  padding: 7px 10px;
+  font-size: 11px;
+  font-weight: bold;
+}
+
+.text-btn:hover {
+  background: #eef2f5;
+}
+
+.text-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.empty-note {
+  color: #718096;
+  font-size: 12px;
+  margin-top: 8px;
+}
+
+.page-viewer {
+  position: fixed;
+  inset: 0;
+  background: rgba(23, 33, 43, 0.55);
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.page-viewer-card {
+  width: min(920px, 100%);
+  max-height: 90vh;
+  overflow: auto;
+  padding: 16px;
+  background: #ffffff;
+}
+
+.page-viewer-card img {
+  width: 100%;
+  margin-top: 12px;
+  border: 1px solid #e1e7ec;
+  border-radius: 6px;
+}
+
 /* ================================
    CHAT
 ================================ */
@@ -954,7 +1107,8 @@ footer {
     gap: 15px;
   }
 
-  .metrics {
+  .metrics,
+  .extraction-stats {
     grid-template-columns: 1fr;
   }
 }

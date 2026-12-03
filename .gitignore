@@ -1,8 +1,20 @@
-venv/
-.venv/
+# Python
 __pycache__/
 *.pyc
+venv/
 .env
-node_modules/
-dist/
+
+# Local data
+backups/
+document_cache.json
+image_analysis_cache.json
+
+# Confidential documents
+documents/*.pdf
+
+# Generated images
+images/
+
+# Local databases
+*.db
 chroma_db/
