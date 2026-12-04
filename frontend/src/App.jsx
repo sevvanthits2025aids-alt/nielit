@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import ReactMarkdown from "react-markdown";
-import jsPDF from "jspdf";
+import drawingSample from "../../images/machine1.jpeg";
 import "./App.css";
 
 const API = "http://127.0.0.1:5000";
@@ -16,17 +16,95 @@ const excerptText = (text, limit = 380) => {
 const formatPageLabel = (page) =>
   page === null || page === undefined || page === "" ? "Page not stored" : `PDF page ${page}`;
 
+const iconPaths = {
+  platform: (
+    <>
+      <path d="M4 20V4h16v16H4Z" />
+      <path d="M8 16V9l4-3 4 3v7M8 12h8" />
+    </>
+  ),
+  dashboard: (
+    <>
+      <rect x="3.5" y="3.5" width="7" height="7" rx="1" />
+      <rect x="13.5" y="3.5" width="7" height="7" rx="1" />
+      <rect x="3.5" y="13.5" width="7" height="7" rx="1" />
+      <path d="M13.5 17h7" />
+      <path d="M17 13.5v7" />
+    </>
+  ),
+  documents: (
+    <>
+      <path d="M6 3.5h8l4 4V20.5H6z" />
+      <path d="M14 3.5v4h4M9 12h6M9 16h6" />
+    </>
+  ),
+  drawing: (
+    <>
+      <path d="M4 19.5 19.5 4l.5 4.5-11.5 11H4Z" />
+      <path d="m12 7 5 5M4 16h4M16 4v4" />
+    </>
+  ),
+  workflows: (
+    <>
+      <circle cx="6" cy="6" r="2" />
+      <circle cx="18" cy="18" r="2" />
+      <path d="M8 6h4a4 4 0 0 1 4 4v6M16 18h-4a4 4 0 0 1-4-4V8" />
+    </>
+  ),
+  workspace: (
+    <>
+      <path d="M4 5h16M4 12h10M4 19h8" />
+      <circle cx="18" cy="16" r="3" />
+      <path d="m20.3 18.3 1.2 1.2" />
+    </>
+  ),
+  arrow: (
+    <>
+      <path d="M7 17 17 7M7 7h10v10" />
+    </>
+  ),
+  shield: (
+    <>
+      <path d="M12 3 19 6v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6l7-3Z" />
+      <path d="m9 12 2 2 4-4" />
+    </>
+  ),
+};
+
+function Icon({ name, size = 18 }) {
+  return (
+    <svg
+      aria-hidden="true"
+      focusable="false"
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      {iconPaths[name]}
+    </svg>
+  );
+}
+
 function App() {
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState("");
   const [structuredAnalysis, setStructuredAnalysis] = useState(null);
   const [previewImageDataUrl, setPreviewImageDataUrl] = useState("");
+  const [drawingZoom, setDrawingZoom] = useState(1);
   const [uploadStatus, setUploadStatus] = useState("");
   const [fileName, setFileName] = useState("");
   const [loading, setLoading] = useState(false);
-  const [activeNav, setActiveNav] = useState("Dashboard");
-  const [backendOnline, setBackendOnline] = useState(true);
-  const [ollamaOnline, setOllamaOnline] = useState(true);
+  const [activeNav, setActiveNav] = useState("Platform");
+  const [backendOnline, setBackendOnline] = useState(false);
+  const [ollamaOnline, setOllamaOnline] = useState(false);
+  const [healthChecked, setHealthChecked] = useState(false);
+  const [chatHistory, setChatHistory] = useState([]);
+  const [recentDocuments, setRecentDocuments] = useState([]);
   const [documentReport, setDocumentReport] = useState(null);
   const [aiFindings, setAiFindings] = useState("");
   const [answerSources, setAnswerSources] = useState([]);
@@ -34,6 +112,7 @@ function App() {
   const [chunkPage, setChunkPage] = useState(1);
   const [expandedChunks, setExpandedChunks] = useState({});
   const [pageViewer, setPageViewer] = useState(null);
+  const [pageViewerZoom, setPageViewerZoom] = useState(1);
 
   const readFileAsDataUrl = (file) =>
     new Promise((resolve) => {
@@ -71,6 +150,7 @@ function App() {
   };
 
   const generatePDF = async (analysisText) => {
+    const { default: jsPDF } = await import("jspdf");
     const doc = new jsPDF({ unit: "mm", format: "a4" });
     const pageWidth = doc.internal.pageSize.getWidth();
     const pageHeight = doc.internal.pageSize.getHeight();
@@ -338,20 +418,14 @@ function App() {
     } else if (documentReport) {
       const info = documentReport;
       const pageCount = info.pages ?? (info.page_texts || []).length;
-      const chunkCount = info.chunks ?? (info.indexed_chunks || []).length;
       const seconds = info.processing_time_seconds;
 
       drawSectionHeading("1. Document Information");
       drawKeyValue("Filename", info.filename || fileName);
       drawKeyValue("Total PDF pages", pageCount);
-      drawKeyValue("Total chunks", chunkCount);
       if (typeof seconds === "number") {
         drawKeyValue("Processing time", `${seconds.toFixed(2)} seconds`);
       }
-      drawKeyValue(
-        "Index",
-        info.cache_hit ? "Existing local index reused" : "Indexed during this upload"
-      );
 
       drawSectionHeading("2. Extraction Summary");
       drawKeyValue(
@@ -373,7 +447,7 @@ function App() {
       const findings = String(aiFindings || "").trim();
       const findingText = findings
         ? findings.replace(/\*\*/g, "").replace(/^#{1,6}\s*/gm, "")
-        : "No question has been asked yet. Ask the local model about this document to add findings.";
+        : "No question has been asked yet. Ask Industrial AI about this document to add findings.";
       doc.setFont("helvetica", "normal");
       doc.setFontSize(9.5);
       doc.splitTextToSize(findingText, contentW).forEach((line) => {
@@ -387,7 +461,7 @@ function App() {
       if (!answerSources.length) {
         drawKeyValue(
           "Sources",
-          "No retrieved source chunks yet. Evidence is added after a question is answered."
+          "No source references yet. Evidence will appear after a question is answered."
         );
       } else {
         answerSources.forEach((source, index) => {
@@ -396,7 +470,6 @@ function App() {
             `${index + 1}. ${source.source || info.filename || "Uploaded document"}`
           );
           drawKeyValue("PDF page", formatPageLabel(source.page));
-          drawKeyValue("Chunk ID", source.chunk_id || "Not stored");
           drawKeyValue("Evidence", excerptText(source.text, 480));
         });
       }
@@ -472,14 +545,21 @@ function App() {
         if (!active) return;
         setBackendOnline(res.ok);
         setOllamaOnline(Boolean(data.ollama_reachable));
+        setHealthChecked(true);
         if (data.active_document) {
           setFileName((prev) => prev || data.active_document);
           setUploadStatus((prev) => prev || "Active document loaded");
+          setRecentDocuments((documents) =>
+            documents.some((document) => document.filename === data.active_document)
+              ? documents
+              : [{ filename: data.active_document, status: "Available in workspace" }, ...documents]
+          );
         }
       } catch {
         if (!active) return;
         setBackendOnline(false);
         setOllamaOnline(false);
+        setHealthChecked(true);
       }
     };
     checkHealth();
@@ -500,6 +580,7 @@ function App() {
   const askAI = async () => {
     if (!question.trim()) return;
 
+    const submittedQuestion = question.trim();
     setLoading(true);
     setAnswer("");
     setAiFindings("");
@@ -512,14 +593,25 @@ function App() {
         headers: {
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ question }),
+        body: JSON.stringify({ question: submittedQuestion }),
       });
 
       const data = await parseApiResponse(response);
 
       if (!response.ok) {
         setBackendOnline(true);
-        setAnswer(`❌ ${data.error || "Request failed."}`);
+        const errorMessage =
+          response.status === 400
+            ? "Add a document to this workspace and try the question again."
+            : response.status === 404
+            ? "No matching content was found in the active document. Add or select a document and try again."
+            : "The AI request could not be completed. Please try again or contact your system administrator.";
+        console.error("AI request failed:", data.error || response.status);
+        setAnswer(errorMessage);
+        setChatHistory((history) => [
+          { question: submittedQuestion, answer: errorMessage, sources: [] },
+          ...history,
+        ]);
         return;
       }
 
@@ -528,16 +620,27 @@ function App() {
       const totalSec = data.timings_seconds?.total_processing_time;
       const timingNote =
         typeof totalSec === "number"
-          ? `\n\n---\n*Processed locally (${data.pipeline_mode || "rag"}) in ${totalSec.toFixed(2)}s*`
+          ? `\n\n---\n*Completed in ${totalSec.toFixed(2)}s*`
           : "";
       setAnswer(`${data.answer}${timingNote}`);
       setAiFindings(data.answer || "");
       setAnswerSources(Array.isArray(data.sources) ? data.sources : []);
+      setChatHistory((history) => [
+        {
+          question: submittedQuestion,
+          answer: data.answer || "",
+          sources: Array.isArray(data.sources) ? data.sources : [],
+        },
+        ...history,
+      ]);
     } catch (error) {
       setBackendOnline(false);
-      setAnswer(
-        `❌ Unable to reach the Flask backend at ${API} (${error.message}). Please ensure api.py is running.`
-      );
+      const errorMessage = `Unable to connect to the private AI service. Check system availability and try again. (${error.message})`;
+      setAnswer(errorMessage);
+      setChatHistory((history) => [
+        { question: submittedQuestion, answer: errorMessage, sources: [] },
+        ...history,
+      ]);
       console.error(error);
     } finally {
       setLoading(false);
@@ -569,6 +672,7 @@ function App() {
     setExpandedChunks({});
     setPageViewer(null);
     setStructuredAnalysis(null);
+    setDrawingZoom(1);
     if (!isPDF && !isText) {
       const localDataUrl = await readFileAsDataUrl(file);
       setPreviewImageDataUrl(localDataUrl);
@@ -589,18 +693,36 @@ function App() {
 
       if (!response.ok) {
         setBackendOnline(true);
-        throw new Error(data.error || `Upload failed (HTTP ${response.status})`);
+        console.error("Document upload failed:", data.error || response.status);
+        throw new Error("The document could not be processed. Check that the file is supported and the service is available, then try again.");
       }
 
       setBackendOnline(true);
       const totalSec = data.timings_seconds?.total_processing_time;
       const statusSuffix =
         typeof totalSec === "number" ? ` (${totalSec.toFixed(2)}s)` : "";
-      setUploadStatus(
-        `${data.message || "Document processed successfully"}${statusSuffix}`
-      );
+      const completionMessage = isPDF
+        ? "Document ready for review"
+        : isText
+        ? "Text document ready for knowledge discovery"
+        : "Drawing analysis complete";
+      setUploadStatus(`${completionMessage}${statusSuffix}`);
+      setRecentDocuments((documents) => [
+        {
+          filename: data.filename || file.name,
+          status: isPDF ? "Ready for review" : isText ? "Ready for discovery" : "Analysis complete",
+          pages: isPDF ? data.pages ?? (data.page_texts || []).length : undefined,
+        },
+        ...documents.filter((document) => document.filename !== (data.filename || file.name)),
+      ].slice(0, 5));
       setStructuredAnalysis(data.structured_analysis || null);
-      setAnswer(data.analysis || "No analysis returned.");
+      setAnswer(
+        isPDF
+          ? data.summary || "Document is ready. Review the extracted text and source references below."
+          : isText
+          ? "This text document is ready for questions in your workspace."
+          : data.analysis || "Drawing analysis completed."
+      );
       if (isPDF) {
         setDocumentReport({
           filename: data.filename || file.name,
@@ -621,7 +743,7 @@ function App() {
       }
       setUploadStatus(
         isNetworkError
-          ? `Cannot reach Flask backend at ${API}: ${error.message}`
+          ? `Unable to connect to the private document service. Check system availability and try again. (${error.message})`
           : `Document processing failed: ${error.message}`
       );
       console.error(error);
@@ -654,6 +776,7 @@ function App() {
       error: "",
       loading: true,
     });
+    setPageViewerZoom(1);
 
     try {
       const params = new URLSearchParams();
@@ -663,7 +786,8 @@ function App() {
       );
       if (!response.ok) {
         const data = await parseApiResponse(response);
-        throw new Error(data.error || "Could not open that PDF page.");
+        console.error("PDF source page could not be opened:", data.error || response.status);
+        throw new Error("This source page could not be opened. Try again or choose another reference.");
       }
       const highlight = response.headers.get("X-Highlight") || "none";
       const imageUrl = URL.createObjectURL(await response.blob());
@@ -693,7 +817,7 @@ function App() {
   const normalizedChunkQuery = chunkQuery.trim().toLowerCase();
   const filteredChunks = indexedChunks.filter((chunk) => {
     if (!normalizedChunkQuery) return true;
-    const haystack = `${chunk.chunk_id || ""} ${chunk.page ?? ""} ${chunk.text || ""}`.toLowerCase();
+    const haystack = `${chunk.page ?? ""} ${chunk.text || ""}`.toLowerCase();
     return haystack.includes(normalizedChunkQuery);
   });
   const chunkPageCount = Math.max(1, Math.ceil(filteredChunks.length / CHUNK_PAGE_SIZE));
@@ -702,23 +826,27 @@ function App() {
     (safeChunkPage - 1) * CHUNK_PAGE_SIZE,
     safeChunkPage * CHUNK_PAGE_SIZE
   );
+  const uploadFailed =
+    uploadStatus.startsWith("Document processing failed") ||
+    uploadStatus.startsWith("Unable to connect");
 
   const navigation = [
-    { icon: "⌂", label: "Dashboard" },
-    { icon: "◈", label: "Documents" },
-    { icon: "✦", label: "AI Agents" },
-    { icon: "◌", label: "AI Chat" },
-    { icon: "⚙", label: "Settings" },
+    { icon: "platform", label: "Platform" },
+    { icon: "dashboard", label: "Dashboard" },
+    { icon: "documents", label: "Documents" },
+    { icon: "drawing", label: "Drawing Analysis" },
+    { icon: "workflows", label: "AI Workflows" },
+    { icon: "workspace", label: "AI Workspace" },
   ];
 
   return (
-    <div className="app">
+    <div className="app" data-view={activeNav.toLowerCase().replace(/\s+/g, "-")}>
 
       {/* Hidden upload */}
       <input
         id="fileInput"
         type="file"
-        accept=".jpg,.jpeg,.png,.webp,.txt,.pdf"
+        accept={activeNav === "Documents" ? ".txt,.pdf" : ".jpg,.jpeg,.png,.webp,.pdf"}
         hidden
         onChange={uploadDocument}
       />
@@ -727,36 +855,27 @@ function App() {
       <aside className="sidebar">
 
         <div className="brand">
-          <div className="brand-logo">◆</div>
+          <div className="brand-logo"><Icon name="platform" size={19} /></div>
 
           <div>
             <h1>INDUSTRIAL AI</h1>
-            <span>WORKBENCH v1.0</span>
+              <span>SOVEREIGN WORKBENCH</span>
           </div>
         </div>
 
-        <div className="nav-title">WORKSPACE</div>
+        <div className="nav-title">PLATFORM</div>
 
         <nav>
           {navigation.map((item) => (
             <button
               key={item.label}
               className={activeNav === item.label ? "nav-item active" : "nav-item"}
+              aria-current={activeNav === item.label ? "page" : undefined}
               onClick={() => {
                 setActiveNav(item.label);
-
-                if (item.label === "Documents") {
-                  document.getElementById("fileInput").click();
-                }
-
-                if (item.label === "AI Chat") {
-                  document
-                    .getElementById("chat-section")
-                    ?.scrollIntoView({ behavior: "smooth" });
-                }
               }}
             >
-              <span className="nav-icon">{item.icon}</span>
+              <span className="nav-icon"><Icon name={item.icon} size={17} /></span>
               {item.label}
             </button>
           ))}
@@ -765,30 +884,34 @@ function App() {
         <div className="sidebar-bottom">
 
           <div className="security-card">
-            <div className="security-icon">🔒</div>
+            <div className="security-icon">⌑</div>
 
             <div>
-              <strong>SECURE MODE</strong>
-              <small>Air-gapped environment</small>
+              <strong>ON-PREMISE WORKSPACE</strong>
+              <small>For confidential industrial work</small>
             </div>
-
-            <span className="green-dot"></span>
           </div>
 
           <div className="system-card">
             <div className="system-header">
-              <span className="pulse-dot"></span>
-              <strong>{backendOnline ? "SYSTEM ONLINE" : "BACKEND OFFLINE"}</strong>
+              <span className={`pulse-dot ${!healthChecked ? "status-checking" : backendOnline && ollamaOnline ? "status-available" : "status-offline"}`}></span>
+              <strong>
+                {!healthChecked
+                  ? "CHECKING AVAILABILITY"
+                  : backendOnline && ollamaOnline
+                  ? "WORKSPACE AVAILABLE"
+                  : "SERVICE UNAVAILABLE"}
+              </strong>
             </div>
 
             <div className="system-row">
-              <span>Backend</span>
-              <b>{backendOnline ? "5000" : "OFF"}</b>
+              <span>Document service</span>
+              <b>{!healthChecked ? "CHECKING" : backendOnline ? "AVAILABLE" : "UNAVAILABLE"}</b>
             </div>
 
             <div className="system-row">
-              <span>AI Engine</span>
-              <b>{ollamaOnline ? "LOCAL" : "WAIT"}</b>
+              <span>Private AI service</span>
+              <b>{!healthChecked ? "CHECKING" : ollamaOnline ? "AVAILABLE" : "UNAVAILABLE"}</b>
             </div>
           </div>
 
@@ -796,7 +919,183 @@ function App() {
       </aside>
 
       {/* MAIN */}
-      <main className="main">
+      <main
+        className="main"
+        data-view={activeNav.toLowerCase().replace(/\s+/g, "-")}
+      >
+
+        <section className="landing-page">
+          <nav className="landing-nav" aria-label="Main navigation">
+            <button className="landing-brand" onClick={() => setActiveNav("Platform")}>
+              <span className="brand-logo"><Icon name="platform" size={18} /></span>
+              <span>INDUSTRIAL AI <b>/ SOVEREIGN WORKBENCH</b></span>
+            </button>
+            <div className="landing-nav-links">
+              <a href="#platform-capabilities">Platform</a>
+              <a href="#platform-security">Security</a>
+              <button className="landing-login" onClick={() => setActiveNav("Dashboard")}>
+                Open workspace <Icon name="arrow" size={14} />
+              </button>
+            </div>
+          </nav>
+
+          <section className="landing-hero">
+            <img
+              className="landing-hero-image"
+              src="/images/refinery-hero.jpg"
+              alt="A large industrial refinery with process towers and pipework"
+            />
+            <div className="landing-hero-content">
+              <span className="eyebrow"><i /> SOVEREIGN INDUSTRIAL INTELLIGENCE</span>
+              <h1>ENGINEERING<br />INTELLIGENCE.<br /><span>BUILT FOR THE<br />INDUSTRIAL WORLD.</span></h1>
+              <p>
+                Transform complex industrial knowledge, technical documentation
+                and engineering drawings into actionable intelligence — within
+                your organization&apos;s secure environment.
+              </p>
+              <div className="landing-actions">
+                <a className="primary-btn" href="#platform-capabilities">
+                  Explore the Platform <Icon name="arrow" size={15} />
+                </a>
+                <button className="secondary-btn" onClick={() => setActiveNav("Dashboard")}>
+                  Enter Workspace <Icon name="arrow" size={15} />
+                </button>
+              </div>
+              <div className="landing-proof">
+                <span><i /> PRIVATE BY DESIGN</span>
+                <span>ENGINEERING KNOWLEDGE</span>
+                <span>SOURCE-LINKED ANSWERS</span>
+              </div>
+            </div>
+            <div className="landing-hero-caption">
+              <span>INDUSTRIAL OPERATIONS · REPRESENTATIVE FACILITY</span>
+              <span>INDUSTRIAL AI WORKBENCH</span>
+            </div>
+          </section>
+
+          <section className="landing-intro" id="platform-capabilities">
+            <div>
+              <span className="section-label">THE INDUSTRIAL AI PLATFORM</span>
+              <h2>Built for work that<br />cannot leave your site.</h2>
+            </div>
+            <p>
+              Bring operational knowledge, engineering documents and local
+              intelligence together in one controlled environment—without
+              sending sensitive data to the cloud.
+            </p>
+          </section>
+
+          <section className="landing-capabilities-heading">
+            <span className="section-label">PLATFORM CAPABILITIES</span>
+            <h2>Purpose-built for industrial work.</h2>
+          </section>
+
+          <section className="landing-capabilities">
+            <article className="capability-card capability-featured">
+              <span className="capability-index">01 / INTELLIGENCE</span>
+              <div className="capability-icon">✳</div>
+              <h3>Specialized AI workflows</h3>
+              <p>Purpose-built assistance brings relevant knowledge and analysis into the flow of industrial work.</p>
+              <button onClick={() => setActiveNav("AI Workflows")}>Explore intelligent workflows <span>↗</span></button>
+            </article>
+            <article className="capability-card">
+              <span className="capability-index">02 / KNOWLEDGE</span>
+              <div className="capability-icon">◫</div>
+              <h3>Industrial knowledge intelligence</h3>
+              <p>Make operational procedures and technical documents discoverable, with evidence linked to its source.</p>
+              <button onClick={() => setActiveNav("Documents")}>Open document intelligence <span>↗</span></button>
+            </article>
+            <article className="capability-card">
+              <span className="capability-index">03 / ENGINEERING</span>
+              <div className="capability-icon">⌁</div>
+              <h3>Engineering drawing understanding</h3>
+              <p>Explore drawing details and use visual analysis to support a clearer engineering review.</p>
+              <button onClick={() => setActiveNav("Drawing Analysis")}>Analyze a drawing <span>↗</span></button>
+            </article>
+          </section>
+
+          <section className="landing-knowledge">
+            <div className="knowledge-visual" aria-hidden="true">
+              <div className="knowledge-sheet knowledge-sheet-back" />
+              <div className="knowledge-sheet knowledge-sheet-front">
+                <span>INDUSTRIAL KNOWLEDGE</span>
+                <i /><i /><i /><i />
+                <b />
+                <i /><i /><i />
+              </div>
+              <span className="visual-caption">DOCUMENT UNDERSTANDING · SOURCE REFERENCES</span>
+            </div>
+            <div className="knowledge-copy">
+              <span className="capability-index">02 / INDUSTRIAL KNOWLEDGE INTELLIGENCE</span>
+              <h2>Find the detail.<br /><span>See where it came from.</span></h2>
+              <p>Make operating procedures and technical documents easier to explore. Answers can be traced to source passages and page references returned by your workspace.</p>
+              <button className="editorial-link" onClick={() => setActiveNav("Documents")}>Explore document intelligence <span>↗</span></button>
+            </div>
+          </section>
+
+          <section className="landing-drawing">
+            <div className="drawing-story">
+              <span className="capability-index">03 / ENGINEERING DRAWING UNDERSTANDING</span>
+              <h2>Read the drawing.<br /><span>Keep the engineering in view.</span></h2>
+              <p>Bring visual analysis into the engineering workflow while keeping the original drawing available for review and interpretation.</p>
+              <button className="editorial-link" onClick={() => setActiveNav("Drawing Analysis")}>Open drawing analysis <span>↗</span></button>
+            </div>
+            <figure className="drawing-story-visual">
+              <img src={drawingSample} alt="Representative industrial engineering drawing" />
+              <figcaption><span>ENGINEERING DRAWING</span><span>ILLUSTRATIVE EXAMPLE</span></figcaption>
+            </figure>
+          </section>
+
+          <section className="landing-workflow">
+            <div className="workflow-editorial-heading">
+              <span className="section-label">SPECIALIZED AI WORKFLOWS</span>
+              <h2>From industrial question<br />to grounded response.</h2>
+              <p>A focused sequence helps bring technical context and supporting evidence together for expert review.</p>
+            </div>
+            <div className="workflow-editorial-steps">
+              <div><span>01</span><strong>Understand</strong><p>Clarify the request and its context.</p></div>
+              <b>—</b>
+              <div><span>02</span><strong>Find evidence</strong><p>Bring forward relevant knowledge and source references.</p></div>
+              <b>—</b>
+              <div><span>03</span><strong>Respond</strong><p>Present useful analysis with source context.</p></div>
+            </div>
+          </section>
+
+          <section className="landing-security" id="platform-security">
+            <div className="security-copy">
+              <span className="section-label">CONFIDENTIAL WORK, ON YOUR TERMS</span>
+              <h2>Your intelligence.<br /><span>Your infrastructure.</span></h2>
+              <p>
+                Keep industrial knowledge and analysis within your
+                organization&apos;s environment, with clear source context
+                to support expert review.
+              </p>
+              <button className="secondary-btn" onClick={() => setActiveNav("Dashboard")}>
+                Enter secure workspace <Icon name="arrow" size={15} />
+              </button>
+            </div>
+            <div className="security-principles">
+              <div>
+                <span className="security-principle-icon"><Icon name="shield" size={19} /></span>
+                <span><strong>Private by design</strong><small>Work within your organization&apos;s environment.</small></span>
+              </div>
+              <div>
+                <span className="security-principle-icon"><Icon name="documents" size={19} /></span>
+                <span><strong>Evidence in view</strong><small>Return to the source behind a response.</small></span>
+              </div>
+              <div>
+                <span className="security-principle-icon"><Icon name="workflows" size={19} /></span>
+                <span><strong>Expert-led decisions</strong><small>Use analysis as context for informed review.</small></span>
+              </div>
+            </div>
+          </section>
+
+          <footer className="landing-footer">
+            <span>INDUSTRIAL AI WORKBENCH</span>
+            <span>SOVEREIGN BY DESIGN. BUILT FOR INDUSTRY.</span>
+            <button onClick={() => setActiveNav("Dashboard")}>Launch workspace ↗</button>
+          </footer>
+        </section>
 
         {/* TOP BAR */}
         <header className="topbar">
@@ -806,24 +1105,35 @@ function App() {
               WORKSPACE <span>/</span> {activeNav.toUpperCase()}
             </div>
 
-            <h2>Industrial AI Command Center</h2>
+            <h2>{{
+              Platform: "Platform overview",
+              Dashboard: "Operations overview",
+              Documents: "Document intelligence",
+              "Drawing Analysis": "Drawing analysis",
+              "AI Workflows": "Intelligent workflows",
+              "AI Workspace": "AI workspace",
+            }[activeNav]}</h2>
 
             <p>
-              Sovereign intelligence for confidential industrial operations
+              Private intelligence for confidential industrial operations
             </p>
           </div>
 
           <div className="top-actions">
 
             <div className="connection">
-              <span className="green-dot"></span>
-              {backendOnline ? "LOCAL CONNECTION" : "BACKEND UNREACHABLE"}
+              <span className={`green-dot ${healthChecked && !(backendOnline && ollamaOnline) ? "status-offline" : ""}`}></span>
+              {!healthChecked
+                ? "CHECKING AVAILABILITY"
+                : backendOnline && ollamaOnline
+                ? "PRIVATE SERVICE AVAILABLE"
+                : "SERVICE UNAVAILABLE"}
             </div>
 
             <div className="model-chip">
               <span>◉</span>
-              QWEN 2.5 VL
-              <small>3B</small>
+              PRIVATE AI
+              <small>ON-PREMISE</small>
             </div>
 
           </div>
@@ -833,236 +1143,351 @@ function App() {
         {/* HERO */}
         <section className="hero">
 
-          <div>
+          <div className="dashboard-hero-copy">
             <div className="hero-label">
               <span></span>
-              SOVEREIGN AI PLATFORM
+              YOUR PRIVATE INDUSTRIAL WORKSPACE
             </div>
 
             <h1>
-              Intelligence that stays
+              Bring the right knowledge
               <br />
-              <span>inside your machine.</span>
+              <span>to the work ahead.</span>
             </h1>
 
             <p>
-              Analyze engineering drawings, search technical knowledge,
-              and collaborate with specialized AI agents — completely offline.
+              Continue with a document, examine an engineering drawing, or
+              ask a question grounded in the knowledge available here.
             </p>
 
             <div className="hero-buttons">
 
               <button
                 className="primary-btn"
-                onClick={() =>
-                  document.getElementById("fileInput").click()
-                }
+                onClick={() => setActiveNav("Drawing Analysis")}
               >
-                <span>＋</span>
-                Analyze Drawing
+                <Icon name="drawing" size={17} />
+                Review a drawing
               </button>
 
               <button
                 className="secondary-btn"
-                onClick={() =>
-                  document
-                    .getElementById("chat-section")
-                    ?.scrollIntoView({ behavior: "smooth" })
-                }
+                onClick={() => setActiveNav("AI Workspace")}
               >
-                Ask Industrial AI →
+                Open AI workspace <Icon name="arrow" size={15} />
               </button>
 
             </div>
           </div>
 
-          <div className="hero-visual">
-
-            <div className="orbit orbit-one"></div>
-            <div className="orbit orbit-two"></div>
-
-            <div className="core">
-              <span>AI</span>
-              <small>LOCAL</small>
-            </div>
-
-            <div className="floating-node node-one">⌁</div>
-            <div className="floating-node node-two">◇</div>
-            <div className="floating-node node-three">◈</div>
-
-          </div>
-
         </section>
 
-        {/* METRICS */}
-        <section className="metrics">
-
-          <div className="metric-card">
-            <div className="metric-icon">◈</div>
-            <div>
-              <span>AI ENGINE</span>
-              <strong>Qwen 2.5 VL</strong>
+        {activeNav === "Dashboard" && (
+          <section className="dashboard-overview">
+            <div className="dashboard-primary">
+              <span className="section-label">A PRACTICAL NEXT STEP</span>
+              <h3>Choose what needs your attention.</h3>
+              <p>Bring a technical document, drawing or operational question into your private workspace.</p>
+              <div className="dashboard-actions">
+                <button className="dashboard-action" onClick={() => setActiveNav("Documents")}>
+                  <span className="action-number">01</span>
+                  <span><strong>Explore a document</strong><small>Upload a PDF or technical text</small></span>
+                  <b>↗</b>
+                </button>
+                <button className="dashboard-action" onClick={() => setActiveNav("Drawing Analysis")}>
+                  <span className="action-number">02</span>
+                  <span><strong>Review an engineering drawing</strong><small>Inspect an image or drawing file</small></span>
+                  <b>↗</b>
+                </button>
+                <button className="dashboard-action" onClick={() => setActiveNav("AI Workspace")}>
+                  <span className="action-number">03</span>
+                  <span><strong>Ask a technical question</strong><small>Search the knowledge available to this workspace</small></span>
+                  <b>↗</b>
+                </button>
+              </div>
             </div>
-            <em>ACTIVE</em>
-          </div>
 
-          <div className="metric-card">
-            <div className="metric-icon">⌁</div>
-            <div>
-              <span>AGENT NETWORK</span>
-              <strong>3 Agents</strong>
+            <div className="dashboard-secondary">
+              <section className="workspace-summary">
+                <div className="summary-heading">
+                  <span className="section-label">CURRENT DOCUMENT</span>
+                  <button type="button" onClick={() => setActiveNav("Documents")}>Add a document ↗</button>
+                </div>
+                {fileName ? (
+                  <div className="summary-file">
+                    <span className="file-mark">FILE</span>
+                    <div>
+                      <strong>{fileName}</strong>
+                      <small>{uploadStatus || "Available in this workspace"}</small>
+                      {documentReport && (
+                        <small>
+                          {documentReport.pages ?? 0} pages
+                          {typeof documentReport.processing_time_seconds === "number"
+                            ? ` · Processed in ${documentReport.processing_time_seconds.toFixed(2)}s`
+                            : ""}
+                        </small>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <p className="empty-note">No document has been added to this workspace yet.</p>
+                )}
+              </section>
+
+              <section className="workspace-summary">
+                <div className="summary-heading">
+                  <span className="section-label">RECENT DOCUMENT ACTIVITY</span>
+                  <button type="button" onClick={() => setActiveNav("Documents")}>Add a document ↗</button>
+                </div>
+                {recentDocuments.length > 0 ? (
+                  <div className="recent-document-list">
+                    {recentDocuments.slice(0, 3).map((document, index) => (
+                      <div className="recent-document" key={`${document.filename}-${index}`}>
+                        <span className="file-mark">FILE</span>
+                        <div>
+                          <strong>{document.filename}</strong>
+                          <small>
+                            {document.status}
+                            {typeof document.pages === "number" ? ` · ${document.pages} pages` : ""}
+                          </small>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="empty-note">Documents processed in this session will appear here.</p>
+                )}
+              </section>
+
+              <section className="workspace-summary">
+                <div className="summary-heading">
+                  <span className="section-label">RECENT AI-ASSISTED WORK</span>
+                  <button type="button" onClick={() => setActiveNav("AI Workspace")}>Open workspace ↗</button>
+                </div>
+                {chatHistory.length > 0 ? (
+                  <button
+                    type="button"
+                    className="recent-question"
+                    onClick={() => {
+                      setQuestion(chatHistory[0].question);
+                      setAnswer(chatHistory[0].answer);
+                      setAnswerSources(chatHistory[0].sources);
+                      setActiveNav("AI Workspace");
+                    }}
+                  >
+                    <span>“{chatHistory[0].question}”</span>
+                    <small>{excerptText(chatHistory[0].answer, 160)}</small>
+                  </button>
+                ) : (
+                  <p className="empty-note">Questions and source-grounded responses will appear here after your first session.</p>
+                )}
+              </section>
+
+              <section className="availability-panel">
+                <div className="summary-heading">
+                  <span className="section-label">WORKSPACE AVAILABILITY</span>
+                  <span className={`availability-state ${!healthChecked ? "checking" : backendOnline && ollamaOnline ? "available" : "unavailable"}`}>
+                    {!healthChecked ? "CHECKING" : backendOnline && ollamaOnline ? "AVAILABLE" : "ATTENTION"}
+                  </span>
+                </div>
+                <div className="availability-row">
+                  <span>Document processing</span>
+                  <b>{!healthChecked ? "Checking" : backendOnline ? "Available" : "Unavailable"}</b>
+                </div>
+                <div className="availability-row">
+                  <span>Private AI assistance</span>
+                  <b>{!healthChecked ? "Checking" : ollamaOnline ? "Available" : "Unavailable"}</b>
+                </div>
+                <div className="availability-row">
+                  <span>Current activity</span>
+                  <b>
+                    {loading
+                      ? "In progress"
+                      : uploadFailed
+                      ? "Needs attention"
+                      : fileName
+                      ? "Ready"
+                      : "No active task"}
+                  </b>
+                </div>
+              </section>
             </div>
-            <em>READY</em>
-          </div>
+          </section>
+        )}
 
-          <div className="metric-card">
-            <div className="metric-icon">▣</div>
-            <div>
-              <span>KNOWLEDGE BASE</span>
-              <strong>ChromaDB</strong>
-            </div>
-            <em>ONLINE</em>
-          </div>
-
-          <div className="metric-card">
-            <div className="metric-icon">🔒</div>
-            <div>
-              <span>DATA SECURITY</span>
-              <strong>Zero Cloud</strong>
-            </div>
-            <em>SECURE</em>
-          </div>
-
-        </section>
-
-        {/* DRAWING + AGENTS */}
-        <section className="workspace-grid">
-
-          {/* UPLOAD */}
-          <div className="panel drawing-panel">
-
-            <div className="panel-header">
-
-              <div>
-                <span className="section-label">01 / VISION</span>
-                <h3>Engineering Drawing Analysis</h3>
+        {(activeNav === "Documents" || activeNav === "Drawing Analysis") && (
+          <section className={`workspace-grid tool-workspace ${activeNav === "Drawing Analysis" ? "drawing-workspace" : "document-workspace"}`}>
+            <div className="panel drawing-panel">
+              <div className="panel-header">
+                <div>
+                  <span className="section-label">{activeNav === "Documents" ? "DOCUMENT INTELLIGENCE" : "ENGINEERING INTELLIGENCE"}</span>
+                  <h3>{activeNav === "Documents" ? "Add to your industrial knowledge" : "Analyze an engineering drawing"}</h3>
+                </div>
+                {loading && <span className="live-badge">PROCESSING</span>}
               </div>
 
-              <span className="live-badge">
-                ● LIVE
-              </span>
-
-            </div>
-
-            <div
-              className="upload-zone"
-              onClick={() =>
-                document.getElementById("fileInput").click()
-              }
-            >
-
-              <div className="upload-symbol">
-                ◫
-              </div>
-
-              <h4>
-                Drop engineering drawing here
-              </h4>
-
-              <p>
-                JPG · PNG · WEBP · PDF · TXT
+              <p className="tool-description">
+                {activeNav === "Documents"
+                  ? "Bring operating procedures, maintenance records and technical references into a searchable workspace."
+                  : "Review an engineering image with private visual analysis and keep the original drawing in view."}
               </p>
 
-              <button className="upload-btn">
-                Select Drawing
-              </button>
+              <div
+                className="upload-zone"
+                onClick={() => document.getElementById("fileInput").click()}
+                onDragOver={(event) => event.preventDefault()}
+                onDrop={(event) => {
+                  event.preventDefault();
+                  const file = event.dataTransfer.files?.[0];
+                  if (!file) return;
+                  const input = document.getElementById("fileInput");
+                  const transfer = new DataTransfer();
+                  transfer.items.add(file);
+                  input.files = transfer.files;
+                  uploadDocument({ target: input });
+                }}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    document.getElementById("fileInput").click();
+                  }
+                }}
+              >
+                <div className="upload-symbol">{activeNav === "Documents" ? "◫" : "⌁"}</div>
+                <h4>{activeNav === "Documents" ? "Drop a document to begin" : "Drop an engineering drawing to begin"}</h4>
+                <p>{activeNav === "Documents" ? "PDF OR TXT · SELECT OR DRAG A FILE" : "JPG · PNG · WEBP · PDF"}</p>
+                <button type="button" className="upload-btn">Choose a file</button>
+              </div>
 
+              {fileName && (
+                <div className="file-info">
+                  <span className="file-mark">FILE</span>
+                  <div>
+                    <strong>{fileName}</strong>
+                    <small>{uploadStatus}</small>
+                  </div>
+                  {loading ? <span className="spinner" /> : uploadFailed ? <span className="failure-mark">!</span> : <span className="success-check">✓</span>}
+                </div>
+              )}
+
+              {activeNav === "Drawing Analysis" && previewImageDataUrl && (
+                <figure className="drawing-preview">
+                  <div className="drawing-preview-toolbar">
+                    <span>ORIGINAL DRAWING</span>
+                    <div className="zoom-controls">
+                      <button type="button" onClick={() => setDrawingZoom((zoom) => Math.max(0.5, zoom - 0.25))}>−</button>
+                      <span>{Math.round(drawingZoom * 100)}%</span>
+                      <button type="button" onClick={() => setDrawingZoom((zoom) => Math.min(2.5, zoom + 0.25))}>＋</button>
+                      <button type="button" onClick={() => setDrawingZoom(1)}>Reset</button>
+                    </div>
+                  </div>
+                  <div className="drawing-preview-viewport">
+                    <img
+                      src={previewImageDataUrl}
+                      alt={`Preview of ${fileName}`}
+                      style={{ transform: `scale(${drawingZoom})` }}
+                    />
+                  </div>
+                  <figcaption>{fileName}</figcaption>
+                </figure>
+              )}
+              {activeNav === "Drawing Analysis" && fileName.toLowerCase().endsWith(".pdf") && !previewImageDataUrl && (
+                <button
+                  type="button"
+                  className="text-btn drawing-page-button"
+                  onClick={() => openSourcePage({ source: fileName, page: 1, document_type: "pdf" })}
+                >
+                  Inspect first PDF page ↗
+                </button>
+              )}
             </div>
 
-            {fileName && (
-              <div className="file-info">
-                <span>📐</span>
-
-                <div>
-                  <strong>{fileName}</strong>
-                  <small>{uploadStatus}</small>
+            <aside className="tool-aside">
+              <div className="aside-heading">
+                <span className="section-label">{activeNav === "Documents" ? "WORKSPACE DOCUMENT" : "ANALYSIS SESSION"}</span>
+              </div>
+              {fileName ? (
+                <>
+                  <p className="aside-file-name">{fileName}</p>
+                  <p className="empty-note">{uploadStatus || "This file is selected for your current workspace."}</p>
+                  {documentReport && (
+                    <div className="document-facts">
+                      <div><span>Pages</span><strong>{documentReport.pages ?? "—"}</strong></div>
+                      <div>
+                        <span>Processing time</span>
+                        <strong>
+                          {typeof documentReport.processing_time_seconds === "number"
+                            ? `${documentReport.processing_time_seconds.toFixed(2)}s`
+                            : "Available after processing"}
+                        </strong>
+                      </div>
+                    </div>
+                  )}
+                  {activeNav === "Drawing Analysis" && (
+                    <button className="aside-link" onClick={() => document.getElementById("fileInput").click()}>
+                      Replace drawing ↗
+                    </button>
+                  )}
+                  {activeNav === "Documents" && fileName.toLowerCase().endsWith(".pdf") && (
+                    <button
+                      className="aside-link"
+                      onClick={() => openSourcePage({ source: fileName, page: 1, document_type: "pdf" })}
+                    >
+                      Preview first page ↗
+                    </button>
+                  )}
+                  <button className="aside-link" onClick={() => setActiveNav("AI Workspace")}>
+                    Ask about this {activeNav === "Documents" ? "document" : "drawing"} ↗
+                  </button>
+                </>
+              ) : (
+                <p className="empty-note">
+                  {activeNav === "Documents"
+                    ? "The document you add will appear here with its processing summary and searchable source references."
+                    : "Select a drawing to open its preview and analysis results in this workspace."}
+                </p>
+              )}
+              {activeNav === "Documents" && (
+                <div className="aside-recent-documents">
+                  <div className="summary-heading">
+                    <span className="section-label">RECENT IN THIS SESSION</span>
+                  </div>
+                  {recentDocuments.length > 0 ? (
+                    recentDocuments.map((document, index) => (
+                      <div className="aside-recent-document" key={`${document.filename}-${index}`}>
+                        <strong>{document.filename}</strong>
+                        <small>
+                          {document.status}
+                          {typeof document.pages === "number" ? ` · ${document.pages} pages` : ""}
+                        </small>
+                      </div>
+                    ))
+                  ) : (
+                    <p className="empty-note">Processed documents will appear here.</p>
+                  )}
                 </div>
+              )}
+            </aside>
+          </section>
+        )}
 
-                {loading ? (
-                  <span className="spinner"></span>
-                ) : (
-                  <span className="success-check">✓</span>
-                )}
-              </div>
-            )}
-
-          </div>
-
-          {/* AGENT PIPELINE */}
-          <div className="panel agent-panel">
-
-            <div className="panel-header">
-
-              <div>
-                <span className="section-label">02 / AGENTS</span>
-                <h3>Multi-Agent Pipeline</h3>
-              </div>
-
-              <span className="agent-count">
-                3 ACTIVE
-              </span>
-
+        {activeNav === "AI Workflows" && (
+          <section className="workflow-page">
+            <div className="workflow-intro">
+              <span className="section-label">SPECIALIZED AI WORKFLOWS</span>
+              <h3>One workspace for complex industrial questions.</h3>
+              <p>Bring a document or question into one focused workflow. Find relevant evidence and receive a response with source references when available.</p>
+              <button className="primary-btn" onClick={() => setActiveNav("AI Workspace")}>Start a technical inquiry ↗</button>
             </div>
-
-            <div className="agent-flow">
-
-              <div className="agent-step">
-                <div className="agent-number">01</div>
-                <div className="agent-info">
-                  <strong>Planner</strong>
-                  <small>Task decomposition</small>
-                </div>
-                <span className="agent-status">✓</span>
-              </div>
-
-              <div className="flow-line"></div>
-
-              <div className="agent-step active-agent">
-                <div className="agent-number">02</div>
-                <div className="agent-info">
-                  <strong>Vision Analyst</strong>
-                  <small>Drawing understanding</small>
-                </div>
-                <span className="agent-status">●</span>
-              </div>
-
-              <div className="flow-line"></div>
-
-              <div className="agent-step">
-                <div className="agent-number">03</div>
-                <div className="agent-info">
-                  <strong>Researcher</strong>
-                  <small>Knowledge retrieval</small>
-                </div>
-                <span className="agent-status">✓</span>
-              </div>
-
-              <div className="flow-line"></div>
-
-              <div className="agent-step">
-                <div className="agent-number">04</div>
-                <div className="agent-info">
-                  <strong>Finalizer</strong>
-                  <small>Response synthesis</small>
-                </div>
-                <span className="agent-status">○</span>
-              </div>
-
+            <div className="workflow-steps">
+              <div><span>01</span><strong>Understand the task</strong><p>Interpret the industrial request in its working context.</p></div>
+              <div><span>02</span><strong>Find relevant evidence</strong><p>Search available documents and preserve source references.</p></div>
+              <div><span>03</span><strong>Analyze and respond</strong><p>Present a clear answer or drawing analysis for expert review.</p></div>
             </div>
-
-          </div>
-
-        </section>
+          </section>
+        )}
 
         {/* ANALYSIS RESULT */}
         {(answer || uploadStatus) && (
@@ -1076,7 +1501,7 @@ function App() {
               </div>
 
               <div className="result-status">
-                {loading ? "PROCESSING..." : "ANALYSIS READY"}
+                {loading ? "IN PROGRESS" : uploadStatus ? "DOCUMENT STATUS" : "RESPONSE"}
               </div>
 
             </div>
@@ -1099,8 +1524,8 @@ function App() {
                     <strong>{documentReport.pages ?? 0}</strong>
                   </div>
                   <div>
-                    <span>Chunks</span>
-                    <strong>{documentReport.chunks ?? indexedChunks.length}</strong>
+                    <span>Document status</span>
+                    <strong>{documentReport.cache_hit ? "Previously processed" : "Processed on upload"}</strong>
                   </div>
                   <div>
                     <span>Processing time</span>
@@ -1112,7 +1537,7 @@ function App() {
                   </div>
                 </div>
 
-                <h4>Extracted text by PDF page</h4>
+                <h4>Document text by page</h4>
                 {(documentReport.page_texts || []).length === 0 ? (
                   <p className="empty-note">No extracted page text was returned for this file.</p>
                 ) : (
@@ -1120,9 +1545,6 @@ function App() {
                     <article className="page-group" key={`page-${page.page}`}>
                       <header>
                         <strong>{formatPageLabel(page.page)}</strong>
-                        {page.text_origin === "indexed_chunks" && (
-                          <small>Recovered from indexed text. OCR was not run again.</small>
-                        )}
                       </header>
                       <pre>{page.text}</pre>
                     </article>
@@ -1131,9 +1553,9 @@ function App() {
 
                 <div className="chunk-explorer">
                   <div className="chunk-explorer-header">
-                    <h4>Chunk explorer</h4>
+                    <h4>Search document evidence</h4>
                     <span>
-                      {filteredChunks.length} of {indexedChunks.length} chunks
+                      {filteredChunks.length} matching passages
                     </span>
                   </div>
                   <input
@@ -1143,10 +1565,10 @@ function App() {
                       setChunkQuery(event.target.value);
                       setChunkPage(1);
                     }}
-                    placeholder="Search chunk text, chunk ID, or PDF page"
+                    placeholder="Search extracted text or page number"
                   />
                   {visibleChunks.length === 0 ? (
-                    <p className="empty-note">No chunks match that search.</p>
+                    <p className="empty-note">No passages match that search.</p>
                   ) : (
                     visibleChunks.map((chunk) => {
                       const expanded = Boolean(expandedChunks[chunk.chunk_id]);
@@ -1160,8 +1582,8 @@ function App() {
                         <article className="chunk-card" key={chunk.chunk_id || preview}>
                           <header>
                             <div>
-                              <strong>{chunk.chunk_id || "Chunk ID not stored"}</strong>
-                              <small>{formatPageLabel(chunk.page)}</small>
+                              <strong>{formatPageLabel(chunk.page)}</strong>
+                              <small>Source passage</small>
                             </div>
                             <button
                               type="button"
@@ -1247,8 +1669,7 @@ function App() {
                         <strong>{source.source || "Uploaded document"}</strong>
                         <span>{formatPageLabel(source.page)}</span>
                       </header>
-                      <small>{source.chunk_id || "Chunk ID not stored"}</small>
-                      <pre>{source.text || "No evidence text was stored for this chunk."}</pre>
+                      <pre>{source.text || "No evidence text was returned for this reference."}</pre>
                       {canViewPage && (
                         <button
                           type="button"
@@ -1293,15 +1714,26 @@ function App() {
                       : "Highlighting was not available. This is still the original PDF page."}
                   </small>
                 </div>
-                <button type="button" className="text-btn" onClick={closePageViewer}>
-                  Close
-                </button>
+                <div className="viewer-actions">
+                  {pageViewer.imageUrl && (
+                    <div className="zoom-controls">
+                      <button type="button" onClick={() => setPageViewerZoom((zoom) => Math.max(0.5, zoom - 0.25))}>−</button>
+                      <span>{Math.round(pageViewerZoom * 100)}%</span>
+                      <button type="button" onClick={() => setPageViewerZoom((zoom) => Math.min(2.5, zoom + 0.25))}>＋</button>
+                      <button type="button" onClick={() => setPageViewerZoom(1)}>Reset</button>
+                    </div>
+                  )}
+                  <button type="button" className="text-btn" onClick={closePageViewer}>
+                    Close
+                  </button>
+                </div>
               </header>
               {pageViewer.error && <p className="empty-note">{pageViewer.error}</p>}
               {pageViewer.imageUrl && (
                 <img
                   src={pageViewer.imageUrl}
                   alt={`${pageViewer.filename} PDF page ${pageViewer.page}`}
+                  style={{ transform: `scale(${pageViewerZoom})` }}
                 />
               )}
             </div>
@@ -1322,10 +1754,100 @@ function App() {
             </div>
 
             <div className="chat-model">
-              ◉ QWEN 2.5 3B
+              ◉ PRIVATE AI · ON-PREMISE
             </div>
 
           </div>
+
+          {activeNav === "AI Workspace" && (
+            <div className="conversation-layout">
+              <aside className="chat-history-sidebar">
+                <div className="history-heading">
+                  <span className="section-label">RECENT QUESTIONS</span>
+                  <span>{chatHistory.length}</span>
+                </div>
+                {chatHistory.length === 0 ? (
+                  <p className="empty-note">Your recent questions will appear here.</p>
+                ) : (
+                  chatHistory.map((item, index) => (
+                    <button
+                      type="button"
+                      className="history-item"
+                      key={`${item.question}-${index}`}
+                      onClick={() => {
+                        setQuestion(item.question);
+                        setAnswer(item.answer);
+                        setAnswerSources(item.sources);
+                      }}
+                    >
+                      <span>◌</span>
+                      <span>{item.question}</span>
+                    </button>
+                  ))
+                )}
+              </aside>
+
+              <div className="conversation-content" aria-live="polite">
+                {chatHistory.length === 0 && !loading ? (
+                  <div className="conversation-empty">
+                    <span className="conversation-mark">◉</span>
+                    <h4>Ask your industrial knowledge base</h4>
+                    <p>Responses draw on the documents available in your workspace.</p>
+                  </div>
+                ) : (
+                  [...chatHistory].reverse().map((item, index) => (
+                    <article className="conversation-turn" key={`${item.question}-${index}`}>
+                      <div className="user-message"><span>YOU</span><p>{item.question}</p></div>
+                      <div className="assistant-message">
+                        <span className="assistant-label">INDUSTRIAL AI <i>PRIVATE</i></span>
+                        <ReactMarkdown>{item.answer}</ReactMarkdown>
+                      </div>
+                    </article>
+                  ))
+                )}
+                {loading && (
+                  <div className="processing-indicator">
+                    <span className="spinner" />
+                    Finding supporting evidence and preparing a response…
+                  </div>
+                )}
+              </div>
+
+              <aside className="retrieved-context">
+                <div className="context-heading">
+                  <span className="section-label">RETRIEVED CONTEXT</span>
+                  <strong>{answerSources.length} SOURCES</strong>
+                </div>
+                {answerSources.length === 0 ? (
+                  <p className="empty-note">Source references will appear with the answer.</p>
+                ) : (
+                  answerSources.map((source, index) => (
+                    <article className="context-source" key={`${source.chunk_id || "source"}-${index}`}>
+                      <span>REF {String(index + 1).padStart(2, "0")}</span>
+                      <strong>{source.source || "Indexed document"}</strong>
+                      <small>{formatPageLabel(source.page)}</small>
+                      <p>{excerptText(source.text, 150)}</p>
+                      {source.document_type === "pdf" && (
+                        <button type="button" onClick={() => openSourcePage(source)}>
+                          Open source page ↗
+                        </button>
+                      )}
+                    </article>
+                  ))
+                )}
+              </aside>
+            </div>
+          )}
+
+          {activeNav === "AI Workspace" && answer && (
+            <button
+              type="button"
+              className="text-btn conversation-export"
+              onClick={() => generatePDF(answer)}
+            >
+              Download analysis report ↗
+            </button>
+          )}
 
           <div className="chat-input-area">
 
@@ -1333,6 +1855,12 @@ function App() {
               value={question}
               onChange={(e) => setQuestion(e.target.value)}
               placeholder="Ask something about machine maintenance, safety, drawings..."
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.shiftKey) {
+                  event.preventDefault();
+                  askAI();
+                }
+              }}
             />
 
             <button
@@ -1384,7 +1912,7 @@ function App() {
         {/* FOOTER */}
         <footer>
           <span>INDUSTRIAL AI WORKBENCH</span>
-          <span>LOCAL • PRIVATE • SOVEREIGN</span>
+          <span>PRIVATE • ON-PREMISE • INDUSTRIAL</span>
           <span>© 2026</span>
         </footer>
 

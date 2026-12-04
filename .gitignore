@@ -16,5 +16,5 @@ documents/*.pdf
 images/
 
 # Local databases
-*.db
+active_document.json
 chroma_db/
