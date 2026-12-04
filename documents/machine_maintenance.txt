@@ -1,0 +1,9 @@
+Machine Maintenance Guide
+
+1. Check machine temperature every 2 hours.
+2. Check vibration levels regularly.
+3. Lubricate moving parts every 7 days.
+4. Replace damaged components immediately.
+5. If vibration exceeds the normal limit, stop the machine and inspect it.
+6. Record every maintenance activity in the maintenance log.
+7. Schedule preventive maintenance every 30 days.
