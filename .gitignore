@@ -6,6 +6,7 @@ venv/
 
 # Local data
 backups/
+logs/
 document_cache.json
 image_analysis_cache.json
 
@@ -18,3 +19,10 @@ images/
 # Local databases
 active_document.json
 chroma_db/
+# Local secrets and database
+.auth_secret
+auth.db
+*.db
+frontend/.env.*
+!frontend/.env.example
+*.bak_*

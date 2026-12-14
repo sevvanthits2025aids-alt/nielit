@@ -3332,3 +3332,27 @@
     padding: 16px 2px;
   }
 }
+
+.chat-header-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.chat-scope-select {
+  max-width: 260px;
+  padding: 6px 10px;
+  color: #dfe8e9;
+  background: #0a141e;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  font: inherit;
+  font-size: 8px;
+}
+
+.chat-scope-select:focus {
+  border-color: rgba(137, 210, 218, .6);
+  outline: 0;
+}

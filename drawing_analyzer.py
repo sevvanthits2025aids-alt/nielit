@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import re
 import time
@@ -10,7 +11,7 @@ import numpy as np
 import pytesseract
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageOps
 
-ANALYZER_VERSION = "v5_multiregion_ocr_json"
+ANALYZER_VERSION = "v12_ocr_verified_claims"
 MAX_OVERVIEW_DIM = 980
 MAX_COLLAGE_DIM = 920
 
@@ -109,10 +110,13 @@ def build_magnified_region_sheet(
     collage_png_path: str,
 ) -> None:
     """Assemble magnified, sharpened, cleanly labeled high-res crops into one VLM inspection sheet."""
-    selected = crops[:3] if layout_kind == "cad_sheet" else [crops[0], crops[-1]]
+    if layout_kind == "cad_sheet":
+        selected = crops
+    else:
+        selected = [crops[0], crops[-1]]
 
     tiles: List[Image.Image] = []
-    target_w = 520
+    target_w = 430 if layout_kind == "cad_sheet" and len(selected) > 3 else 520
     for title, crop in selected:
         scale = max(1.0, min(2.3, target_w / max(1, crop.width)))
         up = crop.resize((int(crop.width * scale), int(crop.height * scale)), Image.Resampling.LANCZOS)
@@ -127,13 +131,26 @@ def build_magnified_region_sheet(
         tile.paste(up, (4, banner_h + 4))
         tiles.append(tile)
 
-    total_w = max(t.width for t in tiles)
-    total_h = sum(t.height + 6 for t in tiles)
-    collage = Image.new("RGB", (total_w, total_h), (255, 255, 255))
-    y_off = 0
-    for tile in tiles:
-        collage.paste(tile, (0, y_off))
-        y_off += tile.height + 6
+    if layout_kind == "cad_sheet" and len(tiles) == 4:
+        cell_width = max(tile.width for tile in tiles)
+        row_heights = (max(tiles[0].height, tiles[1].height), max(tiles[2].height, tiles[3].height))
+        collage = Image.new(
+            "RGB",
+            (cell_width * 2 + 6, row_heights[0] + row_heights[1] + 6),
+            (255, 255, 255),
+        )
+        collage.paste(tiles[0], (0, 0))
+        collage.paste(tiles[1], (cell_width + 6, 0))
+        collage.paste(tiles[2], (0, row_heights[0] + 6))
+        collage.paste(tiles[3], (cell_width + 6, row_heights[0] + 6))
+    else:
+        total_w = max(t.width for t in tiles)
+        total_h = sum(t.height + 6 for t in tiles)
+        collage = Image.new("RGB", (total_w, total_h), (255, 255, 255))
+        y_off = 0
+        for tile in tiles:
+            collage.paste(tile, (0, y_off))
+            y_off += tile.height + 6
 
     collage.thumbnail((MAX_COLLAGE_DIM, MAX_COLLAGE_DIM), Image.Resampling.LANCZOS)
     collage.save(collage_png_path, format="PNG")
@@ -325,6 +342,10 @@ def _safe_json_loads(raw_text: str) -> Dict[str, Any]:
         parsed = json.loads(txt)
         return parsed if isinstance(parsed, dict) else {}
     except json.JSONDecodeError:
+        logging.getLogger(__name__).warning(
+            "Synthesis JSON was not directly parseable (possibly truncated by the "
+            "num_predict budget); attempting recovery."
+        )
         match = re.search(r"\{.*\}", txt, flags=re.S)
         if match:
             try:
@@ -380,7 +401,39 @@ def validate_and_enrich_structured(
     positive_combined = "\n".join([positive_vlm, ocr_text])
     evidence_lower = positive_combined.lower()
     ocr_lower = ocr_text.lower()
-    verified_tokens = extract_verified_technical_tokens(positive_combined)
+    verified_tokens = extract_verified_technical_tokens(ocr_text)
+    normalized_ocr = re.sub(r"(?<=\d),(?=\d)", ".", ocr_text)
+
+    def _has_numeric_support(value: str) -> bool:
+        for token in re.findall(r"\d+(?:[.,]\d+)?", value):
+            normalized_token = token.replace(",", ".")
+            token_pattern = rf"(?<!\d){re.escape(normalized_token)}(?!\d)"
+            if not re.search(token_pattern, normalized_ocr):
+                return False
+        return True
+
+    def _keep_supported_numeric_values(values: List[str]) -> List[str]:
+        return [value for value in values if _has_numeric_support(value)]
+
+    def _has_ocr_text_support(value: str) -> bool:
+        words = [
+            word for word in re.findall(r"[a-z]+", value.lower())
+            if len(word) > 2 and word not in {
+                "the", "and", "for", "from", "with", "part", "component",
+                "drawing", "document", "number", "name", "machine",
+            }
+        ]
+        return bool(words) and all(word in ocr_lower for word in words)
+
+    def _has_ocr_content_support(value: str) -> bool:
+        words = [
+            word for word in re.findall(r"[a-z]+", value.lower())
+            if len(word) > 2 and word not in {
+                "the", "and", "for", "from", "with", "part", "component",
+                "drawing", "document", "number", "name", "machine",
+            }
+        ]
+        return all(word in ocr_lower for word in words) and _has_numeric_support(value)
 
     default_drawing_type = (
         "2D CAD Component Drawing"
@@ -388,53 +441,73 @@ def validate_and_enrich_structured(
         else "Engineering Schematic / Assembly Cross-Section"
     )
     drawing_type = _clean_status(raw_json.get("drawing_type"), default_drawing_type)
+    if layout_kind == "cad_sheet" and any(
+        label in drawing_type.lower()
+        for label in ("engineering drawing", "technical drawing", "engineering schematic", "assembly cross-section")
+    ):
+        drawing_type = default_drawing_type
     component_name = _clean_status(raw_json.get("component_name"), "Requires additional visual inspection")
+    if (
+        re.fullmatch(r"(?:[a-z]\s*[,;/]\s*)+[a-z]", component_name, re.I)
+        or not _has_ocr_text_support(component_name)
+    ):
+        component_name = "Requires additional visual inspection"
     machine_name = _clean_status(raw_json.get("machine_name"), "Not present in drawing")
     mfg_machine = _clean_status(raw_json.get("manufacturing_machine"), "Not present in drawing")
     mfg_processes = _normalize_str_list(raw_json.get("manufacturing_process"))
 
-    # Enforce strict 4-way distinction: never confuse a turned part with a lathe machine.
+    # A manufacturing clue in a title block does not identify the depicted machine.
     is_single_component_drawing = (
         layout_kind == "cad_sheet"
         or any(k in drawing_type.lower() for k in ("component drawing", "part drawing", "detail drawing"))
     )
-    if is_single_component_drawing and any(k in machine_name.lower() for k in ("lathe", "milling", "cnc", "turning")):
-        if mfg_machine.startswith("Not present"):
-            mfg_machine = machine_name
+    if is_single_component_drawing:
         machine_name = "Not present in drawing (single machined component drawing)"
+    if not _has_numeric_support(machine_name):
+        machine_name = "Not present in drawing"
 
-    if is_single_component_drawing and machine_name in ("Not present in drawing", "Requires additional visual inspection"):
-        machine_name = "Not present in drawing (single machined component drawing)"
+    if is_single_component_drawing and not mfg_machine.startswith("Not present"):
+        machine_terms = [
+            token for token in re.findall(r"[a-z0-9]+", mfg_machine.lower())
+            if len(token) > 2 and token not in {"the", "and", "for", "with"}
+        ]
+        if not machine_terms or not all(token in ocr_lower for token in machine_terms):
+            mfg_machine = "Not present in drawing"
+    if not _has_numeric_support(mfg_machine):
+        mfg_machine = "Not present in drawing"
 
     if not is_single_component_drawing:
         if mfg_machine.startswith("Not present"):
             mfg_machine = "Not applicable (complete machine schematic)"
-        if machine_name.startswith("Not present"):
-            if "diesel" in evidence_lower or "internal combustion engine" in evidence_lower or (
-                "turboblower" in evidence_lower and "crankshaft" in evidence_lower and "crosshead" in evidence_lower
-            ):
-                machine_name = "Reciprocating Crosshead Diesel Engine (Inferred from labeled assembly components)"
-            elif "pneumatic hammer" in evidence_lower or "forging hammer" in evidence_lower:
-                machine_name = "Striker STC-330 150 Kg Pneumatic Forging Hammer"
-
-    if "lathe" in evidence_lower and is_single_component_drawing:
-        if "lathe" not in mfg_machine.lower():
-            mfg_machine = "CNC Lathe / Turning Center (with Drilling & Tapping)"
-        if not any("turning" in p.lower() or "lathe" in p.lower() for p in mfg_processes):
-            mfg_processes.insert(0, "Lathe turning (Inferred from cylindrical profile and drawing title)")
+    else:
+        mfg_processes = [
+            process for process in mfg_processes
+            if all(
+                token in ocr_lower
+                for token in re.findall(r"[a-z0-9]+", process.lower())
+                if len(token) > 2 and token not in {"the", "and", "for", "with"}
+            )
+            and _has_numeric_support(process)
+        ]
     mfg_processes = [p for p in mfg_processes if not p.lower().startswith("not present")]
 
     material = _clean_status(raw_json.get("material"), "Not present in drawing")
-    if "stainless steel" in evidence_lower and material == "Not present in drawing":
+    if "stainless steel" in ocr_lower and material == "Not present in drawing":
         material = "Stainless Steel"
+    elif material != "Not present in drawing" and not _has_ocr_content_support(material):
+        material = "Not present in drawing"
 
     scale = _clean_status(raw_json.get("scale"), "Not present in drawing")
     if scale == "Not present in drawing" and verified_tokens["scales"]:
         scale = ", ".join(verified_tokens["scales"])
+    if scale != "Not present in drawing" and scale not in verified_tokens["scales"]:
+        scale = "Not present in drawing"
 
     sheet_format = _clean_status(raw_json.get("sheet_format"), "Not present in drawing")
     if sheet_format == "Not present in drawing" and layout_kind == "cad_sheet" and verified_tokens["formats"]:
         sheet_format = verified_tokens["formats"][0]
+    if sheet_format != "Not present in drawing" and sheet_format not in verified_tokens["formats"]:
+        sheet_format = "Not present in drawing"
 
     units = _clean_status(raw_json.get("units"), "Not present in drawing")
     if units == "Not present in drawing" and layout_kind == "cad_sheet" and re.search(r"\bmm\b", positive_combined, re.I):
@@ -444,11 +517,14 @@ def validate_and_enrich_structured(
     drawing_number = _clean_status(raw_json.get("drawing_number"), "Not present in drawing")
     if drawing_number == "Not present in drawing" and verified_tokens["model_codes"]:
         drawing_number = verified_tokens["model_codes"][0]
-    if drawing_number == "Not present in drawing" and "xometry_lathe" in evidence_lower:
-        m_xom = re.search(r"xometry_lathe[A-Za-z0-9_(). ]*", combined_evidence_text if "combined_evidence_text" in locals() else positive_combined, re.I)
-        drawing_number = m_xom.group(0).strip() if m_xom else "xometry_lathe_sample_v2.0"
+    if not _has_ocr_content_support(part_number):
+        part_number = "Not present in drawing"
+    if not _has_ocr_content_support(drawing_number):
+        drawing_number = "Not present in drawing"
 
     drawing_title = _clean_status(raw_json.get("drawing_title"), "")
+    if drawing_title and not _has_ocr_content_support(drawing_title):
+        drawing_title = ""
     if not drawing_title or drawing_title == component_name:
         if drawing_number != "Not present in drawing":
             drawing_title = drawing_number
@@ -463,6 +539,7 @@ def validate_and_enrich_structured(
             if d not in dimensions:
                 dimensions.append(d)
     dimensions = _dedupe_list(dimensions)
+    dimensions = _keep_supported_numeric_values(dimensions)
 
     tolerances = _normalize_str_list(raw_json.get("tolerances"))
     if layout_kind == "cad_sheet":
@@ -470,9 +547,13 @@ def validate_and_enrich_structured(
             if ("2768" in std or "ISO" in std) and not any(std in t for t in tolerances):
                 tolerances.append(f"General tolerance {std}")
     tolerances = _dedupe_list(tolerances)
+    tolerances = _keep_supported_numeric_values(tolerances)
 
     gdt = _normalize_str_list(raw_json.get("gdt"))
+    gdt = _keep_supported_numeric_values(gdt)
     surface_finish = _clean_status(raw_json.get("surface_finish"), "Not present in drawing")
+    if not _has_numeric_support(surface_finish):
+        surface_finish = "Not present in drawing"
 
     raw_threads = _normalize_str_list(raw_json.get("thread_specs"))
     thread_specs = [
@@ -483,20 +564,93 @@ def validate_and_enrich_structured(
         if re.match(r"^M\d+", th, re.I) and not any(th.lower() in x.lower() for x in thread_specs):
             thread_specs.append(th)
     thread_specs = _dedupe_list(thread_specs)
+    thread_specs = _keep_supported_numeric_values(thread_specs)
 
     hole_specs = _normalize_str_list(raw_json.get("hole_specs"))
+    hole_specs = _keep_supported_numeric_values(hole_specs)
     section_views = _normalize_str_list(raw_json.get("section_views"))
     orthographic_views = _normalize_str_list(raw_json.get("orthographic_views"))
-    mfg_symbols = _normalize_str_list(raw_json.get("manufacturing_symbols"))
+    mfg_symbols = _keep_supported_numeric_values(_normalize_str_list(raw_json.get("manufacturing_symbols")))
     welding_symbols = _clean_status(raw_json.get("welding_symbols"), "Not present in drawing")
-    annotations = _normalize_str_list(raw_json.get("technical_annotations"))
+    if not _has_numeric_support(welding_symbols):
+        welding_symbols = "Not present in drawing"
+    raw_annotations = raw_json.get("technical_annotations")
+    raw_annotations = raw_annotations if isinstance(raw_annotations, list) else [raw_annotations]
+    annotations = []
+    for raw_annotation in raw_annotations:
+        if isinstance(raw_annotation, dict):
+            annotation = (
+                raw_annotation.get("text")
+                or raw_annotation.get("annotation")
+                or raw_annotation.get("note")
+                or raw_annotation.get("description")
+                or ""
+            )
+        else:
+            annotation = raw_annotation
+        annotation = str(annotation or "").strip()
+        annotation = re.sub(r"^text:\s*", "", annotation, flags=re.I)
+        annotation = re.sub(
+            r";?\s*type:\s*(?:not present|not stated|not applicable).*$",
+            "",
+            annotation,
+            flags=re.I,
+        ).strip(" .;")
+        if annotation:
+            annotations.append(annotation)
+    annotations = _dedupe_list(annotations)
+    raw_visible_features = raw_json.get("visible_features")
+    raw_visible_features = raw_visible_features if isinstance(raw_visible_features, list) else [raw_visible_features]
+    visible_features = []
+    for raw_feature in raw_visible_features:
+        if isinstance(raw_feature, dict):
+            feature = raw_feature.get("feature") or raw_feature.get("description") or ""
+        else:
+            feature = raw_feature
+        feature = str(feature or "").strip()
+        if re.search(
+            r"\b(?:visible numerical dimensions|none(?: are)? readable|not applicable|"
+            r"no explicit geometrical descriptions)\b",
+            feature,
+            re.I,
+        ):
+            continue
+        feature = re.sub(
+            r"\s+(?:with\s+(?:(?:a\s+)?diameter|radius|radii|dimensions?)|at\s+positions?|"
+            r"labeled|dimensions?|tolerances?|specifications?)\b.*$",
+            "",
+            feature,
+            flags=re.I,
+        )
+        feature = re.sub(
+            r"^(?:one|two|three|four|five|six|seven|eight|nine|ten)\s+",
+            "",
+            feature,
+            flags=re.I,
+        )
+        feature = re.sub(r"^(?:feature|description)\s*:\s*", "", feature, flags=re.I).strip(" .,:;")
+        if feature and not re.search(r"\d|[ØΦø±°]", feature):
+            visible_features.append(feature)
+    visible_features = _dedupe_list(visible_features)
+    visible_features = [
+        feature for feature in visible_features
+        if not re.search(
+            r"\b(?:not present|not stated|not identified|unknown|unclear|not readable|"
+            r"partially labeled|not applicable|no explicit geometrical descriptions|"
+            r"visible numerical dimensions|none(?: are)? readable)\b",
+            feature,
+            re.I,
+        )
+        and not re.fullmatch(r"(?:[a-z]\s*[,;/]\s*)+[a-z]", feature, re.I)
+    ]
 
     # Only recover CAD-specific notes when actually observed in positive/OCR text.
+    annotations = _keep_supported_numeric_values(annotations)
     if "deburr" in ocr_lower and not any("deburr" in a.lower() for a in annotations):
         annotations.append("Deburr and break sharp edges (per drawing note)")
-    if "scratches" in evidence_lower and not any("scratches" in a.lower() for a in annotations):
+    if "scratches" in ocr_lower and not any("scratches" in a.lower() for a in annotations):
         annotations.append("Scratches and dents are not acceptable")
-    if "din 509" in evidence_lower and not any("509" in a for a in annotations):
+    if "din 509" in ocr_lower and not any("509" in a for a in annotations):
         annotations.append("Undercut DIN 509")
     annotations = _dedupe_list(annotations)
 
@@ -509,7 +663,12 @@ def validate_and_enrich_structured(
         if str(k).lower() in excluded_tb_keys:
             continue
         flat_v = _flatten_to_str(v)
-        if flat_v and flat_v.lower() not in _GENERIC_UNCLEAR and not flat_v.lower().startswith("not present"):
+        if (
+            flat_v
+            and flat_v.lower() not in _GENERIC_UNCLEAR
+            and not flat_v.lower().startswith(("not present", "not stated", "not applicable"))
+            and _has_ocr_content_support(flat_v)
+        ):
             cleaned_tb[str(k)] = flat_v
     if material != "Not present in drawing" and "Material" not in cleaned_tb:
         cleaned_tb["Material"] = material
@@ -520,15 +679,34 @@ def validate_and_enrich_structured(
     if drawing_number != "Not present in drawing" and "Drawing / Document ID" not in cleaned_tb:
         cleaned_tb["Drawing / Document ID"] = drawing_number
 
-    component_function = _clean_status(
-        raw_json.get("component_function"),
-        "Inferred from technical evidence: mechanical assembly or precision-machined structural component.",
+    component_function = _clean_status(raw_json.get("component_function"), "Not stated in drawing")
+    explicit_function_label = re.search(
+        r"\b(?:purpose|function|used\s+for|used\s+to|designed\s+for|designed\s+to)\b",
+        ocr_lower,
     )
+    function_tokens = [
+        token for token in re.findall(r"[a-z0-9]+", component_function.lower())
+        if len(token) > 2 and token not in {
+            "the", "and", "for", "from", "with", "that", "this", "part",
+            "component", "purpose", "function", "machine", "likely", "might",
+            "could", "possibly", "probably", "inferred",
+        }
+    ]
+    if (
+        not explicit_function_label
+        or not function_tokens
+        or any(token not in ocr_lower for token in function_tokens)
+        or re.search(r"\b(?:likely|might|could|possibly|probably|inferred)\b", component_function, re.I)
+    ):
+        component_function = "Not stated in drawing"
     overall_dimensions = _clean_status(raw_json.get("overall_dimensions"), "Not explicitly stated as a single envelope")
+    if not _has_numeric_support(overall_dimensions):
+        overall_dimensions = "Not explicitly stated as a single envelope"
     supporting_evidence = [
         ev for ev in _normalize_str_list(raw_json.get("supporting_evidence"))
         if not ev.lower().startswith("not present")
     ]
+    supporting_evidence = _keep_supported_numeric_values(supporting_evidence)
     if ocr_info.get("token_count", 0) > 0:
         supporting_evidence.append(
             f"Multi-region Tesseract OCR corroborated {ocr_info['token_count']} tokens (avg confidence {ocr_info['average_confidence']}%)"
@@ -579,6 +757,7 @@ def validate_and_enrich_structured(
         "orthographic_views": orthographic_views,
         "manufacturing_process": mfg_processes,
         "technical_annotations": annotations,
+        "visible_features": visible_features,
         "title_block": cleaned_tb,
         "component_function": component_function,
         "supporting_evidence": supporting_evidence,
@@ -600,6 +779,7 @@ def format_structured_to_markdown(data: Dict[str, Any]) -> str:
         "### 2. Machine & Component Distinction",
         f"- **Machine Represented in Drawing:** {data['machine_name']}",
         f"- **Component / Part Name:** {data['component_name']}",
+        f"- **Visible Geometry:** {', '.join(data.get('visible_features') or []) or 'Not identified reliably'}",
         f"- **Manufacturing Machine / Equipment:** {data['manufacturing_machine']}",
         f"- **Manufacturing Processes:** {', '.join(data['manufacturing_process']) or 'Not present in drawing'}",
         f"- **Component Purpose / Function:** {data['component_function']}",
@@ -663,17 +843,13 @@ def analyze_engineering_drawing(
 
     v1_start = time.perf_counter()
     prompt_overview = (
-        "Inspect this engineering drawing carefully. Never invent missing text or numbers.\n"
-        "OCR text hints from the image (verify visually):\n"
-        f"{ocr_hint_block}\n\n"
-        "Report ONLY what is actually visible in concise bullet points:\n"
-        "1. Drawing Category (e.g. machine cross-section schematic, operation manual figure, or 2D CAD component drawing)\n"
-        "2. Machine or Equipment Represented (name the machine if a whole machine/assembly is shown; otherwise write 'None - single component drawing')\n"
-        "3. Component / Part Names and Labeled Parts visible in the drawing\n"
-        "4. Manufacturing Machine and Process (ONLY if evidenced by the drawing; keep distinct from the machine shown)\n"
-        "5. Component / Machine Purpose and Function\n"
-        "6. Views shown (front, side/end, cross-section, detail views)\n"
-        "7. Visible numerical dimensions with units, material, tolerances, surface finish, scale, and annotations (if none are shown, state 'None visible')."
+        "Analyze this engineering drawing and its views. Be literal: distinguish a complete machine from a single "
+        "component; do not treat a 'lathe sample' title as a lathe machine. Name a part only when its name is printed. "
+        "Describe visible geometry in short qualitative phrases, separately from part names. State purpose only when "
+        "the sheet explicitly states it. Report dimensions/specifications only when their printed values are clearly "
+        "readable; never estimate or infer them. Identify visible orthographic, circular end, section, and detail "
+        "views when present. If a fact is not legible or not stated, say so.\n\n"
+        f"OCR hints to verify against the drawing:\n{ocr_hint_block}"
     )
     v1_resp = call_ollama_fn(
         vision_model,
@@ -692,10 +868,9 @@ def analyze_engineering_drawing(
     v2_start = time.perf_counter()
     if layout_kind == "cad_sheet":
         prompt_regions = (
-            "These are magnified crops (title block, notes, section view, detail view) from the same CAD drawing.\n"
-            "Read ONLY the text, numbers, symbols, material name, scale ratio, sheet format, drawing name, "
-            "tolerance notes, thread/hole callouts, and dimensions that are actually printed in these crops. "
-            "Do not guess or repeat lines."
+            "Read the magnified title block/notes, section/detail, circular end view, and main dimensioned body. "
+            "Transcribe only legible printed labels and dimension values. Separate dimension values from callout "
+            "numbers and view labels. Do not infer a part name, purpose, or unreadable value."
         )
     else:
         prompt_regions = (
@@ -721,18 +896,21 @@ def analyze_engineering_drawing(
     synth_prompt = (
         "Combine these visual observations and OCR hints into ONE valid compact JSON object.\n"
         "Rules:\n"
-        "- Distinguish machine_name (machine depicted in drawing, or 'Not present in drawing (single component drawing)') "
-        "from manufacturing_machine (machine used to make the part) and component_name (or main labeled parts).\n"
-        "- Never classify a turned cylindrical part as a lathe machine.\n"
-        "- Never invent dimensions, scales, materials, or standards that are not present in the evidence below. "
-        "Use 'Not present in drawing' when absent.\n\n"
+        "- Distinguish a machine depicted from a single component and from manufacturing equipment.\n"
+        "- Never classify a turned cylindrical part or a title containing 'lathe sample' as a lathe machine.\n"
+        "- Never infer manufacturing machines or processes from component geometry or a sample/file title.\n"
+        "- A component_name must be a printed part name; callout letters and view labels are not names.\n"
+        "- visible_features must be short qualitative geometry only, with no dimensions or locations.\n"
+        "- State component_function only if explicitly written on the sheet; never infer it from shape.\n"
+        "- Include numeric specifications only if the exact number appears in OCR; otherwise mark it unreadable.\n"
+        "- Use 'Not present in drawing' for absent or unreadable values.\n\n"
         f"OCR HINTS:\n{ocr_hint_block}\n\n"
         f"OVERVIEW VISION:\n{vlm_overview}\n\n"
         f"MAGNIFIED REGIONS VISION:\n{vlm_regions}\n\n"
         "Return ONLY valid JSON with these exact keys (strings or lists of short strings; title_block is a flat key-value object):\n"
         "drawing_title, drawing_type, machine_name, manufacturing_machine, component_name, "
         "part_number, drawing_number, material, units, scale, sheet_format, overall_dimensions, "
-        "dimensions, tolerances, gdt, surface_finish, manufacturing_symbols, welding_symbols, "
+        "dimensions, tolerances, gdt, surface_finish, manufacturing_symbols, welding_symbols, visible_features, "
         "thread_specs, hole_specs, section_views, orthographic_views, manufacturing_process, "
         "technical_annotations, title_block, component_function, supporting_evidence."
     )
@@ -741,8 +919,8 @@ def analyze_engineering_drawing(
         [{"role": "user", "content": synth_prompt}],
         {
             "temperature": 0.05,
-            "num_predict": 650,
-            "num_ctx": 2560,
+            "num_predict": 450,
+            "num_ctx": 2048,
             "repeat_penalty": 1.1,
             "repeat_last_n": 64,
         },

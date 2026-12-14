@@ -1,0 +1,90 @@
+[
+  {
+    "id": "direct-id",
+    "pdf": "mrpl.........pdf",
+    "question": "What is the tender number?",
+    "expected_answer": "3300011704",
+    "expected_pages": [3],
+    "category": "direct factual retrieval and exact identifier"
+  },
+  {
+    "id": "equipment",
+    "pdf": "mrpl.........pdf",
+    "question": "Which fired heaters and unit are covered by the natural-gas compatibility study?",
+    "expected_answer": "CDU and VDU fired heaters; natural-gas firing in CDU-1 Unit.",
+    "expected_pages": [3],
+    "category": "equipment identification"
+  },
+  {
+    "id": "table-emd-duration",
+    "pdf": "mrpl.........pdf",
+    "question": "What are the EMD amount and contract duration?",
+    "expected_answer": "Rs. 5,05,000; six months.",
+    "expected_pages": [3],
+    "category": "table and exact numerical values"
+  },
+  {
+    "id": "ibb-capacity",
+    "pdf": "MRPL_INDUSTRY-DOC1.pdf",
+    "question": "What is the planned Isobutyl Benzene pilot/demo plant capacity?",
+    "expected_answer": "25 kg/h.",
+    "expected_pages": [3],
+    "category": "technical specification"
+  },
+  {
+    "id": "experience-thresholds",
+    "pdf": "MRPL_INDUSTRY-DOC1.pdf",
+    "question": "What minimum reactor pressure, reactor temperature, and main-product capacity qualify bidder experience?",
+    "expected_answer": "At least 45 kg/cm2g reactor pressure, 150 C reactor temperature, and 5 kg/h main-product capacity.",
+    "expected_pages": [4],
+    "category": "exact technical values and units"
+  },
+  {
+    "id": "semantic-throughput",
+    "pdf": "mrpl2.pdf",
+    "question": "How many barrels per day can the MRPL refinery process?",
+    "expected_answer": "300,000 barrels per day (15 MMTPA).",
+    "expected_pages": [2],
+    "category": "semantic retrieval"
+  },
+  {
+    "id": "table-qcbs",
+    "pdf": "mrpl2.pdf",
+    "question": "What minimum percentage must be achieved in both financial and non-financial criteria?",
+    "expected_answer": "At least 50% of total assigned marks in each category.",
+    "expected_pages": [5],
+    "category": "table and threshold retrieval"
+  },
+  {
+    "id": "corrigendum-conflict",
+    "pdf": "mrpl2.pdf",
+    "question": "What was the original EOI closing deadline and what deadline did the corrigendum change it to?",
+    "expected_answer": "Original: 17:00 IST on 24.10.2023; amended: 17:00 IST on 27.10.2023.",
+    "expected_pages": [13, 19],
+    "category": "multi-page conflict"
+  },
+  {
+    "id": "absent-value",
+    "pdf": "MRPL_INDUSTRY-DOC1.pdf",
+    "question": "What exact operating temperature is specified for the proposed IBB pilot plant itself?",
+    "expected_answer": "Not specified. The 150 C value is a bidder-experience qualification threshold, not the proposed plant operating temperature.",
+    "expected_pages": [],
+    "category": "absent answer and distinction from related fact"
+  },
+  {
+    "id": "scanned-appendix",
+    "pdf": "mrpl.........pdf",
+    "question": "What text immediately follows Appendix I on physical page 6?",
+    "expected_answer": "INTEGRITY PACT.",
+    "expected_pages": [6],
+    "category": "scanned-page OCR"
+  },
+  {
+    "id": "multi-page",
+    "pdf": "MRPL_INDUSTRY-DOC1.pdf",
+    "question": "What is the pilot plant capacity, and what are the three bidder-experience thresholds?",
+    "expected_answer": "25 kg/h; at least 45 kg/cm2g reactor pressure, 150 C reactor temperature, and 5 kg/h main-product capacity.",
+    "expected_pages": [3, 4],
+    "category": "multi-page and multiple facts"
+  }
+]

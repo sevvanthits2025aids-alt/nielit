@@ -1,10 +1,20 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import drawingSample from "../../images/machine1.jpeg";
 import "./App.css";
+import {
+  AuditLogsPanel,
+  DocumentAccessPanel,
+  EmployeeActivityPanel,
+  UserManagementPanel,
+} from "./components/AdminPanel.jsx";
+import { LoginPage } from "./components/LoginPage.jsx";
+import { API_BASE, useAuth } from "./context/authContext";
+import { formatTimestampIST } from "./utils/dateTime";
 
-const API = "http://127.0.0.1:5000";
+const API = API_BASE;
 const CHUNK_PAGE_SIZE = 5;
+const NAV_STORAGE_KEY = "industrial_ai_active_nav";
 
 const excerptText = (text, limit = 380) => {
   const clean = String(text || "").replace(/\s+/g, " ").trim();
@@ -91,6 +101,17 @@ function Icon({ name, size = 18 }) {
 }
 
 function App() {
+  const {
+    user,
+    isAuthenticated,
+    initializing,
+    authFetch,
+    refreshUser,
+    logout,
+    hasPermission,
+    hasRole,
+  } = useAuth();
+
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState("");
   const [structuredAnalysis, setStructuredAnalysis] = useState(null);
@@ -98,11 +119,25 @@ function App() {
   const [drawingZoom, setDrawingZoom] = useState(1);
   const [uploadStatus, setUploadStatus] = useState("");
   const [fileName, setFileName] = useState("");
+  const [displayFileName, setDisplayFileName] = useState("");
+  const [uploadVisibility, setUploadVisibility] = useState("private");
+  const [searchScope, setSearchScope] = useState("all");
   const [loading, setLoading] = useState(false);
-  const [activeNav, setActiveNav] = useState("Platform");
+  const [activeNav, setActiveNav] = useState(() => {
+    try {
+      // On a popstate-driven reload history.state carries the page; prefer it.
+      const fromHistory = window.history.state?.nav;
+      if (fromHistory) return fromHistory;
+      return sessionStorage.getItem(NAV_STORAGE_KEY) || "Platform";
+    } catch {
+      return "Platform";
+    }
+  });
   const [backendOnline, setBackendOnline] = useState(false);
   const [ollamaOnline, setOllamaOnline] = useState(false);
   const [healthChecked, setHealthChecked] = useState(false);
+  const [healthDiagnostics, setHealthDiagnostics] = useState(null);
+  const [authorizedDocuments, setAuthorizedDocuments] = useState([]);
   const [chatHistory, setChatHistory] = useState([]);
   const [recentDocuments, setRecentDocuments] = useState([]);
   const [documentReport, setDocumentReport] = useState(null);
@@ -114,6 +149,92 @@ function App() {
   const [pageViewer, setPageViewer] = useState(null);
   const [pageViewerZoom, setPageViewerZoom] = useState(1);
 
+  const canUpload = hasPermission("upload_documents");
+  const canViewUsers = hasRole("admin");
+  const canViewAudit = hasRole("admin", "auditor");
+  const canViewDiagnostics = hasPermission("view_system_diagnostics");
+  const visibleFileLabel = displayFileName || fileName;
+
+  // Synchronise activeNav with the browser History API so Back/Forward work.
+  //
+  // _navInitialised: false on the very first render so we replaceState (seed)
+  //                  rather than pushState (which would create a duplicate entry).
+  //
+  // _navFromPopstate: set to true by the popstate handler before calling
+  //                   setActiveNav, and cleared by the persistence effect after
+  //                   it reads the flag.  This prevents the persistence effect
+  //                   from calling pushState for a Back/Forward navigation —
+  //                   the browser has already moved in its own history stack.
+  const _navInitialised = useRef(false);
+  const _navFromPopstate = useRef(false);
+  // Mirrors _navFromPopstate but for the PDF viewer layer.
+  // Set true before setPageViewer() calls that originate from popstate,
+  // so the viewer effect does not re-push a history entry for a Back/Forward.
+  const _viewerFromPopstate = useRef(false);
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(NAV_STORAGE_KEY, activeNav);
+    } catch {
+      // Ignore storage failures
+    }
+    try {
+      if (!_navInitialised.current) {
+        // Seed the initial history entry so Back never leaves the app.
+        window.history.replaceState({ nav: activeNav, viewer: null }, "", window.location.href);
+        _navInitialised.current = true;
+      } else if (_navFromPopstate.current) {
+        // This change came from the browser Back/Forward; history already moved.
+        // Do not push — just clear the flag.
+        _navFromPopstate.current = false;
+      } else {
+        // User-initiated navigation: record it in browser history.
+        // viewer is null here because every page-change closes the viewer first.
+        window.history.pushState({ nav: activeNav, viewer: null }, "", window.location.href);
+      }
+    } catch {
+      // History API unavailable in some embedded environments — degrade silently.
+      _navFromPopstate.current = false;
+    }
+  }, [activeNav]);
+
+  // Listen for browser Back / Forward and update React state to match.
+  useEffect(() => {
+    const onPopState = (event) => {
+      const page = event.state?.nav;
+      if (page) {
+        // Restore nav layer — signal to the nav effect not to pushState.
+        _navFromPopstate.current = true;
+        setActiveNav(page);
+      }
+      // Restore PDF viewer layer.
+      // event.state.viewer is the serialisable viewer descriptor saved by
+      // openSourcePage, or null/undefined when the viewer was closed.
+      const savedViewer = event.state?.viewer ?? null;
+      if (savedViewer) {
+        // Viewer was open in this history entry: restore it.
+        // imageUrl is a blob URL that no longer exists; show loading state
+        // so the effect below can re-fetch the image.
+        _viewerFromPopstate.current = true;
+        setPageViewer({
+          filename: savedViewer.filename,
+          page: savedViewer.page,
+          chunkId: savedViewer.chunkId,
+          imageUrl: "",
+          highlight: "",
+          error: "",
+          loading: true,
+        });
+      } else {
+        // Viewer was closed in this history entry — close it now.
+        _viewerFromPopstate.current = true;
+        setPageViewer(null);
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
   const readFileAsDataUrl = (file) =>
     new Promise((resolve) => {
       const reader = new FileReader();
@@ -124,13 +245,20 @@ function App() {
 
   const loadImageForPdf = async (srcUrl) => {
     if (!srcUrl) return null;
+    let objectUrlToRevoke = "";
     try {
+      let resolvedUrl = srcUrl;
+      if (!srcUrl.startsWith("data:") && !srcUrl.startsWith("blob:")) {
+        const res = await authFetch(srcUrl);
+        if (!res.ok) return null;
+        objectUrlToRevoke = URL.createObjectURL(await res.blob());
+        resolvedUrl = objectUrlToRevoke;
+      }
       const img = new Image();
-      img.crossOrigin = "anonymous";
       await new Promise((resolve, reject) => {
         img.onload = resolve;
         img.onerror = reject;
-        img.src = srcUrl;
+        img.src = resolvedUrl;
       });
       const canvas = document.createElement("canvas");
       canvas.width = img.naturalWidth || img.width;
@@ -146,6 +274,10 @@ function App() {
       };
     } catch {
       return null;
+    } finally {
+      if (objectUrlToRevoke) {
+        URL.revokeObjectURL(objectUrlToRevoke);
+      }
     }
   };
 
@@ -165,6 +297,57 @@ function App() {
       }
     };
 
+    const normalizePdfText = (value) =>
+      String(value ?? "")
+        .replace(/[\u2018\u2019]/g, "'")
+        .replace(/[\u201c\u201d]/g, '"')
+        .replace(/[\u2013\u2014\u2212]/g, "-")
+        .replace(/\u2026/g, "...")
+        .replace(/\u2022/g, "-")
+        .replace(/\u00b0/g, " deg")
+        .replace(/\u00b5/g, "u")
+        .replace(/\u00d7/g, " x ")
+        .replace(/\u2264/g, "<=")
+        .replace(/\u2265/g, ">=")
+        .replace(/\s+/g, " ")
+        .replace(/[^\x20-\xff]+/g, " [non-Latin text] ")
+        .replace(/(?:\s*\[non-Latin text\]\s*){2,}/g, " [non-Latin text] ")
+        .replace(/\s+/g, " ")
+        .trim();
+
+    const wrapPdfText = (value, maxWidth) => {
+      const wrapped = doc.splitTextToSize(normalizePdfText(value), maxWidth);
+      return wrapped.flatMap((line) => {
+        const hardWrapped = [];
+        let current = "";
+        const safeWidth = Math.max(0.5, maxWidth - 1);
+        for (const word of line.split(/\s+/).filter(Boolean)) {
+          const candidate = current ? `${current} ${word}` : word;
+          if (doc.getTextWidth(candidate) <= safeWidth) {
+            current = candidate;
+            continue;
+          }
+          if (current) {
+            hardWrapped.push(current);
+            current = "";
+          }
+
+          let fragment = "";
+          for (const character of Array.from(word)) {
+            if (fragment && doc.getTextWidth(fragment + character) > safeWidth) {
+              hardWrapped.push(fragment);
+              fragment = character;
+            } else {
+              fragment += character;
+            }
+          }
+          current = fragment;
+        }
+        if (current) hardWrapped.push(current);
+        return hardWrapped.length ? hardWrapped : [" "];
+      });
+    };
+
     const drawHeaderBanner = (title) => {
       doc.setFillColor(23, 33, 43);
       doc.rect(0, 0, pageWidth, 28, "F");
@@ -177,7 +360,10 @@ function App() {
       doc.setFont("helvetica", "normal");
       doc.setFontSize(8.5);
       doc.text(
-        `Sovereign On-Premise AI Workbench  |  File: ${fileName || "Document"}  |  Generated: ${new Date().toLocaleString()}`,
+        wrapPdfText(
+          `Sovereign On-Premise AI Workbench  |  File: ${fileName || "Document"}  |  Generated: ${formatTimestampIST(new Date().toISOString())}`,
+          contentW
+        ),
         pageWidth / 2,
         20,
         { align: "center" }
@@ -200,13 +386,13 @@ function App() {
     };
 
     const drawKeyValue = (label, value) => {
-      const textVal = String(value || "").trim();
+      const textVal = String(value ?? "").trim();
       if (!textVal) return;
       doc.setFont("helvetica", "bold");
       doc.setFontSize(9.5);
-      const labelText = `${label}: `;
+      const labelText = `${normalizePdfText(label)}: `;
       const labelW = Math.min(54, doc.getTextWidth(labelText) + 2);
-      const wrapped = doc.splitTextToSize(textVal, contentW - labelW - 2);
+      const wrapped = wrapPdfText(textVal, contentW - labelW - 2);
       addPageIfNeeded(wrapped.length * 4.8 + 2);
       doc.text(labelText, margin + 1, y);
       doc.setFont("helvetica", "normal");
@@ -220,9 +406,9 @@ function App() {
       doc.setFont("helvetica", "normal");
       doc.setFontSize(9.5);
       list.forEach((item) => {
-        const wrapped = doc.splitTextToSize(String(item), contentW - 7);
+        const wrapped = wrapPdfText(item, contentW - 7);
         addPageIfNeeded(wrapped.length * 4.8 + 1.5);
-        doc.text("•", margin + 2, y);
+        doc.text("-", margin + 2, y);
         doc.text(wrapped, margin + 6, y);
         y += wrapped.length * 4.8 + 1.5;
       });
@@ -231,22 +417,46 @@ function App() {
     const drawTable = (headers, rows, colWidths) => {
       if (!rows.length) return;
       const rowPad = 2;
+      const cellPad = 2;
       const lineH = 4.4;
+      const columnCount = Math.max(headers.length, ...rows.map((row) => row.length));
+      const requestedWidths = Array.from({ length: columnCount }, (_, index) => {
+        const width = Number(colWidths[index]);
+        return Number.isFinite(width) && width > 0 ? width : 1;
+      });
+      const widthTotal = requestedWidths.reduce((sum, width) => sum + width, 0);
+      const fittedWidths = requestedWidths.map((width, index) =>
+        index === columnCount - 1
+          ? contentW -
+            requestedWidths
+              .slice(0, index)
+              .reduce((sum, previous) => sum + (contentW * previous) / widthTotal, 0)
+          : (contentW * width) / widthTotal
+      );
 
       const drawHeaderRow = () => {
-        addPageIfNeeded(12);
+        const headerLines = Array.from({ length: columnCount }, (_, index) =>
+          wrapPdfText(
+            headers[index] ?? "",
+            Math.max(1, fittedWidths[index] - cellPad * 2)
+          )
+        );
+        const headerHeight = Math.max(1, ...headerLines.map((lines) => lines.length)) * lineH + rowPad * 2;
+        addPageIfNeeded(headerHeight);
         doc.setFillColor(23, 33, 43);
-        doc.rect(margin, y - 4, contentW, 6.5, "F");
+        doc.rect(margin, y - 3.5, contentW, headerHeight, "F");
+        doc.setDrawColor(215, 222, 230);
         doc.setFont("helvetica", "bold");
         doc.setFontSize(8.8);
         doc.setTextColor(255, 255, 255);
-        let x = margin + 2;
-        headers.forEach((h, i) => {
-          doc.text(String(h), x, y);
-          x += colWidths[i];
+        let x = margin;
+        headerLines.forEach((lines, index) => {
+          doc.rect(x, y - 3.5, fittedWidths[index], headerHeight, "S");
+          doc.text(lines.length ? lines : [" "], x + cellPad, y + 0.5);
+          x += fittedWidths[index];
         });
         doc.setTextColor(31, 41, 55);
-        y += 5;
+        y += headerHeight;
       };
 
       drawHeaderRow();
@@ -254,30 +464,55 @@ function App() {
       doc.setFontSize(8.8);
 
       rows.forEach((row, rIdx) => {
-        const cellLines = row.map((cell, i) =>
-          doc.splitTextToSize(String(cell ?? ""), colWidths[i] - 3)
+        const cellLines = Array.from({ length: columnCount }, (_, index) =>
+          wrapPdfText(
+            row[index] ?? "",
+            Math.max(1, fittedWidths[index] - cellPad * 2)
+          )
         );
-        const maxLines = Math.max(1, ...cellLines.map((l) => l.length));
-        const rowH = maxLines * lineH + rowPad * 2;
-        if (y + rowH > pageHeight - 16) {
-          doc.addPage();
-          y = 18;
-          drawHeaderRow();
-          doc.setFont("helvetica", "normal");
-          doc.setFontSize(8.8);
+        const totalLines = Math.max(1, ...cellLines.map((lines) => lines.length));
+        let lineOffset = 0;
+
+        while (lineOffset < totalLines) {
+          const availableHeight = pageHeight - 16 - y;
+          const linesPerPage = Math.floor((availableHeight - rowPad * 2) / lineH);
+          if (linesPerPage < 1) {
+            doc.addPage();
+            y = 18;
+            drawHeaderRow();
+            doc.setFont("helvetica", "normal");
+            doc.setFontSize(8.8);
+            continue;
+          }
+
+          const segmentLines = Math.min(linesPerPage, totalLines - lineOffset);
+          const rowHeight = segmentLines * lineH + rowPad * 2;
+          if (rIdx % 2 === 1) {
+            doc.setFillColor(248, 250, 252);
+            doc.rect(margin, y - 3.5, contentW, rowHeight, "F");
+          }
+
+          doc.setDrawColor(215, 222, 230);
+          let x = margin;
+          cellLines.forEach((lines, index) => {
+            doc.rect(x, y - 3.5, fittedWidths[index], rowHeight, "S");
+            const visibleLines = lines.slice(lineOffset, lineOffset + segmentLines);
+            if (visibleLines.length) {
+              doc.text(visibleLines, x + cellPad, y + 0.5);
+            }
+            x += fittedWidths[index];
+          });
+          y += rowHeight;
+          lineOffset += segmentLines;
+
+          if (lineOffset < totalLines) {
+            doc.addPage();
+            y = 18;
+            drawHeaderRow();
+            doc.setFont("helvetica", "normal");
+            doc.setFontSize(8.8);
+          }
         }
-        if (rIdx % 2 === 1) {
-          doc.setFillColor(248, 250, 252);
-          doc.rect(margin, y - 3.5, contentW, rowH, "F");
-        }
-        doc.setDrawColor(215, 222, 230);
-        doc.rect(margin, y - 3.5, contentW, rowH, "S");
-        let x = margin + 2;
-        cellLines.forEach((lines, i) => {
-          doc.text(lines, x, y + 0.5);
-          x += colWidths[i];
-        });
-        y += rowH;
       });
       y += 2;
     };
@@ -450,7 +685,7 @@ function App() {
         : "No question has been asked yet. Ask Industrial AI about this document to add findings.";
       doc.setFont("helvetica", "normal");
       doc.setFontSize(9.5);
-      doc.splitTextToSize(findingText, contentW).forEach((line) => {
+      wrapPdfText(findingText, contentW).forEach((line) => {
         addPageIfNeeded(6);
         doc.text(line, margin, y);
         y += 4.8;
@@ -467,7 +702,7 @@ function App() {
         answerSources.forEach((source, index) => {
           drawKeyValue(
             "Reference",
-            `${index + 1}. ${source.source || info.filename || "Uploaded document"}`
+            `${index + 1}. ${source.display_name || source.source || info.filename || "Uploaded document"}`
           );
           drawKeyValue("PDF page", formatPageLabel(source.page));
           drawKeyValue("Evidence", excerptText(source.text, 480));
@@ -484,7 +719,7 @@ function App() {
           y += 3.5;
           return;
         }
-        line = line
+        line = normalizePdfText(line)
           .replace(/\*\*/g, "")
           .replace(/__/g, "")
           .replace(/^#{1,6}\s*/, "");
@@ -502,17 +737,17 @@ function App() {
           return;
         }
 
-        const bulletMatch = line.match(/^[-•*]\s*(.+)$/);
+        const bulletMatch = line.match(/^[-*]\s*(.+)$/);
         if (bulletMatch) {
-          const wrapped = doc.splitTextToSize(bulletMatch[1], contentW - 8);
+          const wrapped = wrapPdfText(bulletMatch[1], contentW - 8);
           addPageIfNeeded(wrapped.length * 5 + 2);
-          doc.text("•", margin, y);
+          doc.text("-", margin, y);
           doc.text(wrapped, margin + 6, y);
           y += wrapped.length * 5 + 2;
           return;
         }
 
-        const wrapped = doc.splitTextToSize(line, contentW);
+        const wrapped = wrapPdfText(line, contentW);
         addPageIfNeeded(wrapped.length * 5 + 2);
         doc.text(wrapped, margin, y);
         y += wrapped.length * 5 + 2;
@@ -526,7 +761,10 @@ function App() {
       doc.setFontSize(8);
       doc.setTextColor(110, 118, 128);
       doc.text(
-        `Generated by Sovereign On-Premise Agentic AI Workbench  |  Page ${p} of ${totalPages}`,
+        wrapPdfText(
+          `Generated by Sovereign On-Premise Agentic AI Workbench  |  Page ${p} of ${totalPages}`,
+          contentW
+        ),
         pageWidth / 2,
         pageHeight - 8,
         { align: "center" }
@@ -536,37 +774,134 @@ function App() {
     doc.save("Industrial_AI_Analysis_Report.pdf");
   };
 
+  const loadAuthorizedDocuments = useCallback(async () => {
+    if (!isAuthenticated || user?.must_change_password) {
+      setAuthorizedDocuments([]);
+      return;
+    }
+    try {
+      const res = await authFetch("/auth/documents");
+      if (!res.ok) return;
+      const data = await res.json();
+      const docs = Array.isArray(data.documents) ? data.documents : [];
+      setAuthorizedDocuments(docs);
+
+      const preferred = data.active_document || docs[0]?.storage_name || "";
+      if (preferred) {
+        const matched = docs.find((d) => d.storage_name === preferred) || docs[0];
+        setFileName((prev) => prev || matched.storage_name);
+        setDisplayFileName((prev) => prev || matched.display_name || matched.storage_name);
+        setUploadStatus((prev) => prev || "Authorized document loaded");
+        setRecentDocuments((prev) => {
+          if (prev.length > 0) return prev;
+          return docs.slice(0, 5).map((d) => ({
+            filename: d.storage_name,
+            displayName: d.display_name || d.storage_name,
+            status: `${d.visibility} · ${d.doc_type}`,
+          }));
+        });
+      }
+    } catch {
+      // Handled gracefully by offline status indicators
+    }
+  }, [authFetch, isAuthenticated, user?.must_change_password]);
+
   useEffect(() => {
     let active = true;
+    let retryTimer = null;
+    let wasOffline = false;
+
     const checkHealth = async () => {
       try {
-        const res = await fetch(`${API}/health`);
+        const res = isAuthenticated && !user?.must_change_password
+          ? await authFetch("/health")
+          : await fetch(`${API}/health`);
         const data = await res.json();
         if (!active) return;
-        setBackendOnline(res.ok);
-        setOllamaOnline(Boolean(data.ollama_reachable));
+        const backendReachable = Boolean(data.backend_reachable ?? res.ok);
+        const aiServiceAvailable = Boolean(data.ai_service_available ?? data.ollama_reachable);
+        const recovered = wasOffline && backendReachable;
+        wasOffline = !backendReachable;
+        setBackendOnline(backendReachable);
+        setOllamaOnline(aiServiceAvailable);
         setHealthChecked(true);
-        if (data.active_document) {
+        if (isAuthenticated && !user?.must_change_password && data.model) {
+          setHealthDiagnostics(data);
+        } else {
+          setHealthDiagnostics(null);
+        }
+        if (isAuthenticated && !user?.must_change_password && data.active_document) {
           setFileName((prev) => prev || data.active_document);
           setUploadStatus((prev) => prev || "Active document loaded");
-          setRecentDocuments((documents) =>
-            documents.some((document) => document.filename === data.active_document)
-              ? documents
-              : [{ filename: data.active_document, status: "Available in workspace" }, ...documents]
-          );
         }
-      } catch {
+        if (recovered && isAuthenticated && !user?.must_change_password) {
+          refreshUser().catch(() => {});
+          loadAuthorizedDocuments();
+        }
+        if ((!backendReachable || !aiServiceAvailable) && active) {
+          retryTimer = window.setTimeout(checkHealth, 5000);
+        }
+      } catch (err) {
         if (!active) return;
+        console.error("Health check failed:", err);
+        wasOffline = true;
         setBackendOnline(false);
         setOllamaOnline(false);
         setHealthChecked(true);
+        setHealthDiagnostics(null);
+        retryTimer = window.setTimeout(checkHealth, 3000);
       }
     };
+
+    const handleFocus = () => {
+      if (!active) return;
+      checkHealth();
+    };
+
     checkHealth();
+    window.addEventListener("focus", handleFocus);
+    return () => {
+      active = false;
+      if (retryTimer) window.clearTimeout(retryTimer);
+      window.removeEventListener("focus", handleFocus);
+    };
+  }, [authFetch, isAuthenticated, user?.must_change_password, loadAuthorizedDocuments, refreshUser]);
+
+  useEffect(() => {
+    if (!isAuthenticated || user?.must_change_password) {
+      return undefined;
+    }
+    let active = true;
+    authFetch("/auth/documents")
+      .then(async (res) => {
+        if (!res.ok || !active) return;
+        const data = await res.json();
+        if (!active) return;
+        const docs = Array.isArray(data.documents) ? data.documents : [];
+        setAuthorizedDocuments(docs);
+        const preferred = data.active_document || docs[0]?.storage_name || "";
+        if (preferred) {
+          const matched = docs.find((d) => d.storage_name === preferred) || docs[0];
+          setFileName((prev) => prev || matched.storage_name);
+          setDisplayFileName((prev) => prev || matched.display_name || matched.storage_name);
+          setUploadStatus((prev) => prev || "Authorized document loaded");
+          setRecentDocuments((prev) => {
+            if (prev.length > 0) return prev;
+            return docs.slice(0, 5).map((d) => ({
+              filename: d.storage_name,
+              displayName: d.display_name || d.storage_name,
+              status: `${d.visibility} · ${d.doc_type}`,
+            }));
+          });
+        }
+      })
+      .catch(() => {
+        // Handled by status indicators
+      });
     return () => {
       active = false;
     };
-  }, []);
+  }, [authFetch, isAuthenticated, user?.must_change_password]);
 
   const parseApiResponse = async (response) => {
     const text = await response.text();
@@ -577,10 +912,70 @@ function App() {
     }
   };
 
+  const handleSelectAuthorizedDocument = async (storageName, displayName) => {
+    setFileName(storageName);
+    setDisplayFileName(displayName || storageName);
+    setUploadStatus("Selected from authorized workspace library");
+    setAnswer("");
+    setAiFindings("");
+    setAnswerSources([]);
+    setStructuredAnalysis(null);
+    setDocumentReport(null);
+    setPreviewImageDataUrl("");
+
+    const docMeta = authorizedDocuments.find((d) => d.storage_name === storageName);
+    if (docMeta?.doc_type === "drawing_image") {
+      try {
+        const res = await authFetch(`/image/${encodeURIComponent(storageName)}`);
+        if (res.ok) {
+          const blob = await res.blob();
+          const dataUrl = await readFileAsDataUrl(blob);
+          setPreviewImageDataUrl(dataUrl);
+        }
+      } catch {
+        // Preview unavailable
+      }
+    } else if (docMeta?.doc_type === "pdf") {
+      try {
+        const res = await authFetch(`/summary/${encodeURIComponent(storageName)}`);
+        if (res.ok) {
+          const data = await res.json();
+          if (data.summary) setAnswer(data.summary);
+        }
+      } catch {
+        // Summary optional
+      }
+    }
+  };
+
+  const handleLogout = async () => {
+    closePageViewer();
+    await logout();
+    setQuestion("");
+    setAnswer("");
+    setStructuredAnalysis(null);
+    setPreviewImageDataUrl("");
+    setUploadStatus("");
+    setFileName("");
+    setDisplayFileName("");
+    setSearchScope("all");
+    setAuthorizedDocuments([]);
+    setHealthDiagnostics(null);
+    setChatHistory([]);
+    setRecentDocuments([]);
+    setDocumentReport(null);
+    setAiFindings("");
+    setAnswerSources([]);
+    setActiveNav("Dashboard");
+  };
+
   const askAI = async () => {
     if (!question.trim()) return;
 
     const submittedQuestion = question.trim();
+    const effectiveScope = searchScope === "single" && fileName ? "single" : "all";
+    const requestController = new AbortController();
+    const requestTimeout = window.setTimeout(() => requestController.abort(), 1800000);
     setLoading(true);
     setAnswer("");
     setAiFindings("");
@@ -588,23 +983,38 @@ function App() {
     setStructuredAnalysis(null);
 
     try {
-      const response = await fetch(`${API}/ask`, {
+      const requestPayload = {
+        question: submittedQuestion,
+        scope: effectiveScope,
+        stream: true,
+      };
+      if (effectiveScope === "single") {
+        requestPayload.source = fileName;
+      }
+
+      const response = await authFetch("/ask", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ question: submittedQuestion }),
+        signal: requestController.signal,
+        body: JSON.stringify(requestPayload),
       });
 
-      const data = await parseApiResponse(response);
-
       if (!response.ok) {
+        const data = await parseApiResponse(response);
         setBackendOnline(true);
         const errorMessage =
-          response.status === 400
-            ? "Add a document to this workspace and try the question again."
+          response.status === 401
+            ? "Your session expired. Sign in again to continue."
+            : response.status === 403
+            ? "Access denied to the selected document."
+            : response.status === 400
+            ? "Select or add an authorized document and try the question again."
             : response.status === 404
-            ? "No matching content was found in the active document. Add or select a document and try again."
+            ? "No matching content was found in the selected document."
+            : typeof data.error === "string" && data.error.trim()
+            ? data.error.trim()
             : "The AI request could not be completed. Please try again or contact your system administrator.";
         console.error("AI request failed:", data.error || response.status);
         setAnswer(errorMessage);
@@ -616,26 +1026,111 @@ function App() {
       }
 
       setBackendOnline(true);
+      const contentType = (response.headers.get("content-type") || "").toLowerCase();
+      let data = null;
+
+      if (contentType.includes("application/x-ndjson") && response.body) {
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let streamedText = "";
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop() ?? "";
+          for (const rawLine of lines) {
+            const line = rawLine.trim();
+            if (!line) continue;
+            let eventData;
+            try {
+              eventData = JSON.parse(line);
+            } catch {
+              continue;
+            }
+            if (eventData.type === "metadata") {
+              setOllamaOnline(true);
+              if (Array.isArray(eventData.sources)) {
+                setAnswerSources(eventData.sources);
+              }
+            } else if (eventData.type === "token") {
+              streamedText += eventData.content || "";
+              setAnswer(streamedText);
+            } else if (eventData.type === "error") {
+              throw new Error(eventData.error || "Local AI streaming failed.");
+            } else if (eventData.type === "done") {
+              data = eventData;
+            }
+          }
+        }
+        if (buffer.trim()) {
+          try {
+            const tailEvent = JSON.parse(buffer.trim());
+            if (tailEvent.type === "done") data = tailEvent;
+          } catch {
+            // Ignore trailing partial text
+          }
+        }
+        if (!data) {
+          data = { answer: streamedText, retrieved_chunks: 0, sources: [] };
+        }
+      } else {
+        data = await parseApiResponse(response);
+      }
+
+      const answerText = typeof data.answer === "string" ? data.answer.trim() : "";
+      const sources = Array.isArray(data.sources) ? data.sources : [];
+
+      if (!answerText) {
+        setOllamaOnline(false);
+        const errorMessage =
+          "The local AI service returned an empty answer. Please try again or check system availability.";
+        setAnswer(errorMessage);
+        setChatHistory((history) => [
+          { question: submittedQuestion, answer: errorMessage, sources: [] },
+          ...history,
+        ]);
+        return;
+      }
+
       setOllamaOnline(true);
-      const totalSec = data.timings_seconds?.total_processing_time;
-      const timingNote =
-        typeof totalSec === "number"
-          ? `\n\n---\n*Completed in ${totalSec.toFixed(2)}s*`
-          : "";
-      setAnswer(`${data.answer}${timingNote}`);
-      setAiFindings(data.answer || "");
-      setAnswerSources(Array.isArray(data.sources) ? data.sources : []);
+      const timings = data.timings_seconds || {};
+      const totalSec = timings.total_processing_time;
+      const retSec = timings.chromadb_retrieval;
+      const ttftSec = timings.ttft_seconds;
+      const llmSec = timings.text_llm_inference || timings.autogen_agent_execution;
+      const searchedDocs = data.searched_documents_count;
+
+      const metricParts = [];
+      if (typeof totalSec === "number") metricParts.push(`Completed in ${totalSec.toFixed(2)}s`);
+      if (typeof retSec === "number") metricParts.push(`retrieval ${retSec.toFixed(3)}s`);
+      if (typeof ttftSec === "number" && ttftSec > 0) metricParts.push(`first token ${ttftSec.toFixed(2)}s`);
+      if (typeof llmSec === "number" && llmSec > 0) metricParts.push(`LLM ${llmSec.toFixed(2)}s`);
+      if (typeof searchedDocs === "number" && data.search_scope === "company_wide") {
+        metricParts.push(`${searchedDocs} authorized docs`);
+      }
+
+      const timingNote = metricParts.length ? `\n\n---\n*${metricParts.join(" · ")}*` : "";
+      const finalSources = sources;
+      setAnswer(`${answerText}${timingNote}`);
+      setAiFindings(answerText);
+      setAnswerSources(finalSources);
       setChatHistory((history) => [
         {
           question: submittedQuestion,
-          answer: data.answer || "",
-          sources: Array.isArray(data.sources) ? data.sources : [],
+          answer: answerText,
+          sources: finalSources,
         },
         ...history,
       ]);
     } catch (error) {
-      setBackendOnline(false);
-      const errorMessage = `Unable to connect to the private AI service. Check system availability and try again. (${error.message})`;
+      const timedOut = error?.name === "AbortError";
+      if (!timedOut) setBackendOnline(false);
+      const errorMessage = timedOut
+        ? "The local AI request timed out. Check Ollama and backend availability, then try again."
+        : `Unable to connect to the private AI service. Check system availability and try again. (${error.message})`;
       setAnswer(errorMessage);
       setChatHistory((history) => [
         { question: submittedQuestion, answer: errorMessage, sources: [] },
@@ -643,6 +1138,7 @@ function App() {
       ]);
       console.error(error);
     } finally {
+      window.clearTimeout(requestTimeout);
       setLoading(false);
     }
   };
@@ -650,16 +1146,22 @@ function App() {
   const uploadDocument = async (event) => {
     const file = event.target.files?.[0];
     if (!file) return;
+    if (!canUpload) {
+      setUploadStatus("Access denied: your role does not permit document uploads.");
+      event.target.value = "";
+      return;
+    }
 
     const lowerName = file.name.toLowerCase();
     const isPDF = file.type === "application/pdf" || lowerName.endsWith(".pdf");
     const isText = file.type === "text/plain" || lowerName.endsWith(".txt");
     const endpoint = isPDF
-      ? `${API}/upload-pdf`
+      ? "/upload-pdf"
       : isText
-      ? `${API}/upload-text`
-      : `${API}/upload`;
+      ? "/upload-text"
+      : "/upload";
 
+    setDisplayFileName(file.name);
     setFileName(file.name);
     setUploadStatus("Processing document...");
     setLoading(true);
@@ -682,9 +1184,10 @@ function App() {
 
     const formData = new FormData();
     formData.append("file", file);
+    formData.append("visibility", uploadVisibility);
 
     try {
-      const response = await fetch(endpoint, {
+      const response = await authFetch(endpoint, {
         method: "POST",
         body: formData,
       });
@@ -694,10 +1197,18 @@ function App() {
       if (!response.ok) {
         setBackendOnline(true);
         console.error("Document upload failed:", data.error || response.status);
-        throw new Error("The document could not be processed. Check that the file is supported and the service is available, then try again.");
+        throw new Error(
+          data.error ||
+            "The document could not be processed. Check that the file is supported and your permissions are valid."
+        );
       }
 
       setBackendOnline(true);
+      const storageFilename = data.filename || file.name;
+      const friendlyName = data.display_name || file.name;
+      setFileName(storageFilename);
+      setDisplayFileName(friendlyName);
+
       const totalSec = data.timings_seconds?.total_processing_time;
       const statusSuffix =
         typeof totalSec === "number" ? ` (${totalSec.toFixed(2)}s)` : "";
@@ -709,11 +1220,12 @@ function App() {
       setUploadStatus(`${completionMessage}${statusSuffix}`);
       setRecentDocuments((documents) => [
         {
-          filename: data.filename || file.name,
+          filename: storageFilename,
+          displayName: friendlyName,
           status: isPDF ? "Ready for review" : isText ? "Ready for discovery" : "Analysis complete",
           pages: isPDF ? data.pages ?? (data.page_texts || []).length : undefined,
         },
-        ...documents.filter((document) => document.filename !== (data.filename || file.name)),
+        ...documents.filter((document) => document.filename !== storageFilename),
       ].slice(0, 5));
       setStructuredAnalysis(data.structured_analysis || null);
       setAnswer(
@@ -725,7 +1237,8 @@ function App() {
       );
       if (isPDF) {
         setDocumentReport({
-          filename: data.filename || file.name,
+          filename: storageFilename,
+          displayName: friendlyName,
           pages: data.pages ?? (data.page_texts || []).length,
           chunks: data.chunks ?? (data.indexed_chunks || []).length,
           processing_time_seconds:
@@ -736,6 +1249,7 @@ function App() {
           cache_hit: Boolean(data.cache_hit),
         });
       }
+      await loadAuthorizedDocuments();
     } catch (error) {
       const isNetworkError = error instanceof TypeError;
       if (isNetworkError) {
@@ -758,6 +1272,24 @@ function App() {
       if (current?.imageUrl) URL.revokeObjectURL(current.imageUrl);
       return null;
     });
+    // Update the current history entry to record viewer=null so Forward
+    // navigation can restore the closed state correctly.  Only do this when
+    // _viewerFromPopstate is false (i.e. the close was user-initiated, not
+    // triggered by our own popstate handler — in that case history has
+    // already moved).
+    if (!_viewerFromPopstate.current) {
+      try {
+        const current = window.history.state || {};
+        window.history.replaceState(
+          { ...current, viewer: null },
+          "",
+          window.location.href,
+        );
+      } catch {
+        // Degrade silently
+      }
+    }
+    _viewerFromPopstate.current = false;
   };
 
   const openSourcePage = async (source) => {
@@ -766,7 +1298,34 @@ function App() {
     if (!sourceName || !Number.isInteger(pageNumber) || pageNumber < 1) return;
     if (source?.document_type && source.document_type !== "pdf") return;
 
-    closePageViewer();
+    // Close any existing viewer without touching history (we're about to push
+    // a new entry that supersedes the current one).
+    setPageViewer((current) => {
+      if (current?.imageUrl) URL.revokeObjectURL(current.imageUrl);
+      return null;
+    });
+
+    // Serialisable viewer descriptor (no blob URL) stored in history state so
+    // Back then Forward can restore it.
+    const viewerDescriptor = {
+      filename: sourceName,
+      page: pageNumber,
+      chunkId: source?.chunk_id || "",
+    };
+
+    // Push a new history entry that records this viewer open.  nav carries the
+    // current page so Back from here restores nav correctly.
+    try {
+      const currentNav = window.history.state?.nav || activeNav;
+      window.history.pushState(
+        { nav: currentNav, viewer: viewerDescriptor },
+        "",
+        window.location.href,
+      );
+    } catch {
+      // Degrade silently
+    }
+
     setPageViewer({
       filename: sourceName,
       page: pageNumber,
@@ -781,13 +1340,13 @@ function App() {
     try {
       const params = new URLSearchParams();
       if (source?.chunk_id) params.set("chunk_id", source.chunk_id);
-      const response = await fetch(
-        `${API}/pdf-page/${encodeURIComponent(sourceName)}/${pageNumber}?${params.toString()}`
+      const response = await authFetch(
+        `/pdf-page/${encodeURIComponent(sourceName)}/${pageNumber}?${params.toString()}`
       );
       if (!response.ok) {
         const data = await parseApiResponse(response);
         console.error("PDF source page could not be opened:", data.error || response.status);
-        throw new Error("This source page could not be opened. Try again or choose another reference.");
+        throw new Error(data.error || "This source page could not be opened. Try again or choose another reference.");
       }
       const highlight = response.headers.get("X-Highlight") || "none";
       const imageUrl = URL.createObjectURL(await response.blob());
@@ -813,6 +1372,42 @@ function App() {
     }
   };
 
+  // When the PDF viewer is restored from browser Back/Forward (loading:true,
+  // imageUrl:""), re-fetch the page image so the viewer is fully usable again.
+  // Blob URLs cannot survive history navigation so we always re-request.
+  useEffect(() => {
+    if (!pageViewer || !pageViewer.loading || pageViewer.imageUrl) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const params = new URLSearchParams();
+        if (pageViewer.chunkId) params.set("chunk_id", pageViewer.chunkId);
+        const response = await authFetch(
+          `/pdf-page/${encodeURIComponent(pageViewer.filename)}/${pageViewer.page}?${params.toString()}`
+        );
+        if (cancelled) return;
+        if (!response.ok) {
+          const data = await parseApiResponse(response);
+          throw new Error(data.error || "Could not reload source page.");
+        }
+        const highlight = response.headers.get("X-Highlight") || "none";
+        const imageUrl = URL.createObjectURL(await response.blob());
+        if (cancelled) { URL.revokeObjectURL(imageUrl); return; }
+        setPageViewer((prev) =>
+          prev ? { ...prev, imageUrl, highlight, error: "", loading: false } : prev
+        );
+      } catch (err) {
+        if (cancelled) return;
+        setPageViewer((prev) =>
+          prev ? { ...prev, imageUrl: "", highlight: "miss", error: err.message, loading: false } : prev
+        );
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [pageViewer?.loading, pageViewer?.filename, pageViewer?.page, pageViewer?.chunkId]);
+  // authFetch and parseApiResponse are stable references from context — omitted
+  // from deps intentionally to avoid re-running on unrelated context re-renders.
+
   const indexedChunks = documentReport?.indexed_chunks || [];
   const normalizedChunkQuery = chunkQuery.trim().toLowerCase();
   const filteredChunks = indexedChunks.filter((chunk) => {
@@ -830,17 +1425,56 @@ function App() {
     uploadStatus.startsWith("Document processing failed") ||
     uploadStatus.startsWith("Unable to connect");
 
-  const navigation = [
-    { icon: "platform", label: "Platform" },
-    { icon: "dashboard", label: "Dashboard" },
-    { icon: "documents", label: "Documents" },
-    { icon: "drawing", label: "Drawing Analysis" },
-    { icon: "workflows", label: "AI Workflows" },
-    { icon: "workspace", label: "AI Workspace" },
-  ];
+  const navigation = useMemo(() => {
+    const base = [
+      { icon: "platform", label: "Platform" },
+      { icon: "dashboard", label: "Dashboard" },
+      { icon: "documents", label: "Documents" },
+      { icon: "drawing", label: "Drawing Analysis" },
+      { icon: "workflows", label: "AI Workflows" },
+      { icon: "workspace", label: "AI Workspace" },
+      { icon: "documents", label: "Document Access" },
+    ];
+    if (canViewUsers) {
+      base.push({ icon: "shield", label: "User Management" });
+      base.push({ icon: "workspace", label: "Employee Activity" });
+    }
+    if (canViewAudit) {
+      base.push({ icon: "shield", label: "Audit Logs" });
+    }
+    return base;
+  }, [canViewUsers, canViewAudit]);
+
+  const effectiveNav = navigation.some((item) => item.label === activeNav)
+    ? activeNav
+    : "Dashboard";
+
+  if (initializing) {
+    return (
+      <div className="auth-shell">
+        <div className="auth-container" style={{ justifyItems: "center", gridTemplateColumns: "1fr" }}>
+          <div className="auth-card" style={{ textAlign: "center", maxWidth: "420px" }}>
+            <span className="auth-eyebrow">VERIFYING LOCAL SESSION</span>
+            <h2 style={{ marginTop: "12px" }}>Industrial AI Workbench</h2>
+            <p style={{ marginTop: "8px", color: "#93a3ae" }}>Validating your on-premise authentication token...</p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (effectiveNav !== "Platform" && (!isAuthenticated || user?.must_change_password)) {
+    return (
+      <LoginPage
+        onBackToPlatform={() => setActiveNav("Platform")}
+        backendOnline={backendOnline}
+        ollamaOnline={ollamaOnline}
+      />
+    );
+  }
 
   return (
-    <div className="app" data-view={activeNav.toLowerCase().replace(/\s+/g, "-")}>
+    <div className="app" data-view={effectiveNav.toLowerCase().replace(/\s+/g, "-")}>
 
       {/* Hidden upload */}
       <input
@@ -898,19 +1532,21 @@ function App() {
               <strong>
                 {!healthChecked
                   ? "CHECKING AVAILABILITY"
-                  : backendOnline && ollamaOnline
-                  ? "WORKSPACE AVAILABLE"
-                  : "SERVICE UNAVAILABLE"}
+                  : !backendOnline
+                  ? "BACKEND UNAVAILABLE"
+                  : ollamaOnline
+                  ? "BACKEND & AI AVAILABLE"
+                  : "BACKEND AVAILABLE · AI UNAVAILABLE"}
               </strong>
             </div>
 
             <div className="system-row">
-              <span>Document service</span>
+              <span>Backend service</span>
               <b>{!healthChecked ? "CHECKING" : backendOnline ? "AVAILABLE" : "UNAVAILABLE"}</b>
             </div>
 
             <div className="system-row">
-              <span>Private AI service</span>
+              <span>AI service</span>
               <b>{!healthChecked ? "CHECKING" : ollamaOnline ? "AVAILABLE" : "UNAVAILABLE"}</b>
             </div>
           </div>
@@ -934,7 +1570,8 @@ function App() {
               <a href="#platform-capabilities">Platform</a>
               <a href="#platform-security">Security</a>
               <button className="landing-login" onClick={() => setActiveNav("Dashboard")}>
-                Open workspace <Icon name="arrow" size={14} />
+                {isAuthenticated ? `Open workspace (${user?.username})` : "Sign in / Open workspace"}{" "}
+                <Icon name="arrow" size={14} />
               </button>
             </div>
           </nav>
@@ -1102,7 +1739,7 @@ function App() {
 
           <div>
             <div className="breadcrumb">
-              WORKSPACE <span>/</span> {activeNav.toUpperCase()}
+              WORKSPACE <span>/</span> {effectiveNav.toUpperCase()}
             </div>
 
             <h2>{{
@@ -1112,7 +1749,11 @@ function App() {
               "Drawing Analysis": "Drawing analysis",
               "AI Workflows": "Intelligent workflows",
               "AI Workspace": "AI workspace",
-            }[activeNav]}</h2>
+              "Document Access": "Document access & ACLs",
+              "User Management": "User & role administration",
+              "Employee Activity": "Employee activity monitoring",
+              "Audit Logs": "Security audit logs",
+            }[effectiveNav]}</h2>
 
             <p>
               Private intelligence for confidential industrial operations
@@ -1125,9 +1766,11 @@ function App() {
               <span className={`green-dot ${healthChecked && !(backendOnline && ollamaOnline) ? "status-offline" : ""}`}></span>
               {!healthChecked
                 ? "CHECKING AVAILABILITY"
-                : backendOnline && ollamaOnline
-                ? "PRIVATE SERVICE AVAILABLE"
-                : "SERVICE UNAVAILABLE"}
+                : !backendOnline
+                ? "BACKEND UNAVAILABLE"
+                : ollamaOnline
+                ? "BACKEND & AI AVAILABLE"
+                : "BACKEND AVAILABLE · AI UNAVAILABLE"}
             </div>
 
             <div className="model-chip">
@@ -1135,6 +1778,18 @@ function App() {
               PRIVATE AI
               <small>ON-PREMISE</small>
             </div>
+
+            {isAuthenticated && user && (
+              <>
+                <div className="user-chip">
+                  <span>{user.username}</span>
+                  <span className="role-badge">{user.role}</span>
+                </div>
+                <button type="button" className="logout-btn" onClick={handleLogout}>
+                  Sign out
+                </button>
+              </>
+            )}
 
           </div>
 
@@ -1185,18 +1840,24 @@ function App() {
         {activeNav === "Dashboard" && (
           <section className="dashboard-overview">
             <div className="dashboard-primary">
-              <span className="section-label">A PRACTICAL NEXT STEP</span>
+              <span className="section-label">A PRACTICAL NEXT STEP · {user?.role?.toUpperCase()}</span>
               <h3>Choose what needs your attention.</h3>
               <p>Bring a technical document, drawing or operational question into your private workspace.</p>
               <div className="dashboard-actions">
                 <button className="dashboard-action" onClick={() => setActiveNav("Documents")}>
                   <span className="action-number">01</span>
-                  <span><strong>Explore a document</strong><small>Upload a PDF or technical text</small></span>
+                  <span>
+                    <strong>{canUpload ? "Explore or upload a document" : "Explore authorized documents"}</strong>
+                    <small>{canUpload ? "Upload a PDF or technical text" : "Review approved operating procedures"}</small>
+                  </span>
                   <b>↗</b>
                 </button>
                 <button className="dashboard-action" onClick={() => setActiveNav("Drawing Analysis")}>
                   <span className="action-number">02</span>
-                  <span><strong>Review an engineering drawing</strong><small>Inspect an image or drawing file</small></span>
+                  <span>
+                    <strong>Review an engineering drawing</strong>
+                    <small>{canUpload ? "Upload or inspect a drawing file" : "View authorized engineering drawings"}</small>
+                  </span>
                   <b>↗</b>
                 </button>
                 <button className="dashboard-action" onClick={() => setActiveNav("AI Workspace")}>
@@ -1204,6 +1865,28 @@ function App() {
                   <span><strong>Ask a technical question</strong><small>Search the knowledge available to this workspace</small></span>
                   <b>↗</b>
                 </button>
+                <button className="dashboard-action" onClick={() => setActiveNav("Document Access")}>
+                  <span className="action-number">04</span>
+                  <span>
+                    <strong>Manage authorized records</strong>
+                    <small>{authorizedDocuments.length} accessible documents in your scope</small>
+                  </span>
+                  <b>↗</b>
+                </button>
+                {canViewUsers && (
+                  <button className="dashboard-action" onClick={() => setActiveNav("Employee Activity")}>
+                    <span className="action-number">05</span>
+                    <span><strong>Monitor employee activity</strong><small>View active sessions, login/logout history, and status</small></span>
+                    <b>↗</b>
+                  </button>
+                )}
+                {canViewAudit && (
+                  <button className="dashboard-action" onClick={() => setActiveNav("Audit Logs")}>
+                    <span className="action-number">{canViewUsers ? "06" : "05"}</span>
+                    <span><strong>Review audit trail</strong><small>Inspect hash-chained local access events</small></span>
+                    <b>↗</b>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1211,13 +1894,13 @@ function App() {
               <section className="workspace-summary">
                 <div className="summary-heading">
                   <span className="section-label">CURRENT DOCUMENT</span>
-                  <button type="button" onClick={() => setActiveNav("Documents")}>Add a document ↗</button>
+                  <button type="button" onClick={() => setActiveNav("Document Access")}>Switch document ↗</button>
                 </div>
                 {fileName ? (
                   <div className="summary-file">
                     <span className="file-mark">FILE</span>
                     <div>
-                      <strong>{fileName}</strong>
+                      <strong>{visibleFileLabel}</strong>
                       <small>{uploadStatus || "Available in this workspace"}</small>
                       {documentReport && (
                         <small>
@@ -1230,14 +1913,14 @@ function App() {
                     </div>
                   </div>
                 ) : (
-                  <p className="empty-note">No document has been added to this workspace yet.</p>
+                  <p className="empty-note">No document has been selected for this workspace yet.</p>
                 )}
               </section>
 
               <section className="workspace-summary">
                 <div className="summary-heading">
-                  <span className="section-label">RECENT DOCUMENT ACTIVITY</span>
-                  <button type="button" onClick={() => setActiveNav("Documents")}>Add a document ↗</button>
+                  <span className="section-label">AUTHORIZED ACTIVITY</span>
+                  <button type="button" onClick={() => setActiveNav("Document Access")}>View all ↗</button>
                 </div>
                 {recentDocuments.length > 0 ? (
                   <div className="recent-document-list">
@@ -1245,7 +1928,7 @@ function App() {
                       <div className="recent-document" key={`${document.filename}-${index}`}>
                         <span className="file-mark">FILE</span>
                         <div>
-                          <strong>{document.filename}</strong>
+                          <strong>{document.displayName || document.filename}</strong>
                           <small>
                             {document.status}
                             {typeof document.pages === "number" ? ` · ${document.pages} pages` : ""}
@@ -1255,7 +1938,7 @@ function App() {
                     ))}
                   </div>
                 ) : (
-                  <p className="empty-note">Documents processed in this session will appear here.</p>
+                  <p className="empty-note">Authorized documents in your workspace will appear here.</p>
                 )}
               </section>
 
@@ -1287,15 +1970,15 @@ function App() {
                 <div className="summary-heading">
                   <span className="section-label">WORKSPACE AVAILABILITY</span>
                   <span className={`availability-state ${!healthChecked ? "checking" : backendOnline && ollamaOnline ? "available" : "unavailable"}`}>
-                    {!healthChecked ? "CHECKING" : backendOnline && ollamaOnline ? "AVAILABLE" : "ATTENTION"}
+                    {!healthChecked ? "CHECKING" : backendOnline && ollamaOnline ? "AVAILABLE" : backendOnline ? "DEGRADED" : "UNAVAILABLE"}
                   </span>
                 </div>
                 <div className="availability-row">
-                  <span>Document processing</span>
+                  <span>Backend service</span>
                   <b>{!healthChecked ? "Checking" : backendOnline ? "Available" : "Unavailable"}</b>
                 </div>
                 <div className="availability-row">
-                  <span>Private AI assistance</span>
+                  <span>AI text &amp; drawing analysis</span>
                   <b>{!healthChecked ? "Checking" : ollamaOnline ? "Available" : "Unavailable"}</b>
                 </div>
                 <div className="availability-row">
@@ -1310,6 +1993,22 @@ function App() {
                       : "No active task"}
                   </b>
                 </div>
+                {canViewDiagnostics && healthDiagnostics && (
+                  <div className="diagnostics-grid">
+                    <div className="diagnostics-cell">
+                      <span>TEXT MODEL</span>
+                      <strong>{healthDiagnostics.model || "—"}</strong>
+                    </div>
+                    <div className="diagnostics-cell">
+                      <span>VISION MODEL</span>
+                      <strong>{healthDiagnostics.vision_model || "—"}</strong>
+                    </div>
+                    <div className="diagnostics-cell">
+                      <span>INDEXED CHUNKS</span>
+                      <strong>{healthDiagnostics.indexed_chunks_total ?? 0}</strong>
+                    </div>
+                  </div>
+                )}
               </section>
             </div>
           </section>
@@ -1321,7 +2020,7 @@ function App() {
               <div className="panel-header">
                 <div>
                   <span className="section-label">{activeNav === "Documents" ? "DOCUMENT INTELLIGENCE" : "ENGINEERING INTELLIGENCE"}</span>
-                  <h3>{activeNav === "Documents" ? "Add to your industrial knowledge" : "Analyze an engineering drawing"}</h3>
+                  <h3>{activeNav === "Documents" ? (canUpload ? "Add to your industrial knowledge" : "Explore authorized documents") : (canUpload ? "Analyze an engineering drawing" : "Inspect authorized drawings")}</h3>
                 </div>
                 {loading && <span className="live-badge">PROCESSING</span>}
               </div>
@@ -1332,40 +2031,67 @@ function App() {
                   : "Review an engineering image with private visual analysis and keep the original drawing in view."}
               </p>
 
-              <div
-                className="upload-zone"
-                onClick={() => document.getElementById("fileInput").click()}
-                onDragOver={(event) => event.preventDefault()}
-                onDrop={(event) => {
-                  event.preventDefault();
-                  const file = event.dataTransfer.files?.[0];
-                  if (!file) return;
-                  const input = document.getElementById("fileInput");
-                  const transfer = new DataTransfer();
-                  transfer.items.add(file);
-                  input.files = transfer.files;
-                  uploadDocument({ target: input });
-                }}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" || event.key === " ") {
-                    event.preventDefault();
-                    document.getElementById("fileInput").click();
-                  }
-                }}
-              >
-                <div className="upload-symbol">{activeNav === "Documents" ? "◫" : "⌁"}</div>
-                <h4>{activeNav === "Documents" ? "Drop a document to begin" : "Drop an engineering drawing to begin"}</h4>
-                <p>{activeNav === "Documents" ? "PDF OR TXT · SELECT OR DRAG A FILE" : "JPG · PNG · WEBP · PDF"}</p>
-                <button type="button" className="upload-btn">Choose a file</button>
-              </div>
+              {canUpload ? (
+                <>
+                  <div className="upload-visibility-row">
+                    <span>Document visibility level</span>
+                    <select
+                      aria-label="Document visibility level"
+                      className="rbac-select"
+                      value={uploadVisibility}
+                      onChange={(e) => setUploadVisibility(e.target.value)}
+                    >
+                      <option value="private">Private (Owner only)</option>
+                      <option value="department">Department ({user?.department || "Assigned dept"})</option>
+                      <option value="organization">Organization (All roles)</option>
+                    </select>
+                  </div>
+
+                  <div
+                    className="upload-zone"
+                    onClick={() => document.getElementById("fileInput").click()}
+                    onDragOver={(event) => event.preventDefault()}
+                    onDrop={(event) => {
+                      event.preventDefault();
+                      const file = event.dataTransfer.files?.[0];
+                      if (!file) return;
+                      const input = document.getElementById("fileInput");
+                      const transfer = new DataTransfer();
+                      transfer.items.add(file);
+                      input.files = transfer.files;
+                      uploadDocument({ target: input });
+                    }}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        document.getElementById("fileInput").click();
+                      }
+                    }}
+                  >
+                    <div className="upload-symbol">{activeNav === "Documents" ? "◫" : "⌁"}</div>
+                    <h4>{activeNav === "Documents" ? "Drop a document to begin" : "Drop an engineering drawing to begin"}</h4>
+                    <p>{activeNav === "Documents" ? "PDF OR TXT · SELECT OR DRAG A FILE" : "JPG · PNG · WEBP · PDF"}</p>
+                    <button type="button" className="upload-btn">Choose a file</button>
+                  </div>
+                </>
+              ) : (
+                <div className="readonly-notice">
+                  <strong>Read-Only Role ({user?.role}):</strong> Document uploads are restricted to
+                  Engineers and Administrators. Select an authorized record from{" "}
+                  <button type="button" className="text-btn" onClick={() => setActiveNav("Document Access")}>
+                    Document Access
+                  </button>{" "}
+                  to inspect pages or query Industrial AI.
+                </div>
+              )}
 
               {fileName && (
                 <div className="file-info">
                   <span className="file-mark">FILE</span>
                   <div>
-                    <strong>{fileName}</strong>
+                    <strong>{visibleFileLabel}</strong>
                     <small>{uploadStatus}</small>
                   </div>
                   {loading ? <span className="spinner" /> : uploadFailed ? <span className="failure-mark">!</span> : <span className="success-check">✓</span>}
@@ -1386,11 +2112,11 @@ function App() {
                   <div className="drawing-preview-viewport">
                     <img
                       src={previewImageDataUrl}
-                      alt={`Preview of ${fileName}`}
+                      alt={`Preview of ${visibleFileLabel}`}
                       style={{ transform: `scale(${drawingZoom})` }}
                     />
                   </div>
-                  <figcaption>{fileName}</figcaption>
+                  <figcaption>{visibleFileLabel}</figcaption>
                 </figure>
               )}
               {activeNav === "Drawing Analysis" && fileName.toLowerCase().endsWith(".pdf") && !previewImageDataUrl && (
@@ -1410,7 +2136,7 @@ function App() {
               </div>
               {fileName ? (
                 <>
-                  <p className="aside-file-name">{fileName}</p>
+                  <p className="aside-file-name">{visibleFileLabel}</p>
                   <p className="empty-note">{uploadStatus || "This file is selected for your current workspace."}</p>
                   {documentReport && (
                     <div className="document-facts">
@@ -1425,7 +2151,7 @@ function App() {
                       </div>
                     </div>
                   )}
-                  {activeNav === "Drawing Analysis" && (
+                  {canUpload && activeNav === "Drawing Analysis" && (
                     <button className="aside-link" onClick={() => document.getElementById("fileInput").click()}>
                       Replace drawing ↗
                     </button>
@@ -1445,8 +2171,8 @@ function App() {
               ) : (
                 <p className="empty-note">
                   {activeNav === "Documents"
-                    ? "The document you add will appear here with its processing summary and searchable source references."
-                    : "Select a drawing to open its preview and analysis results in this workspace."}
+                    ? "The document you select or upload will appear here with searchable source references."
+                    : "Select or upload a drawing to open its preview and analysis results in this workspace."}
                 </p>
               )}
               {activeNav === "Documents" && (
@@ -1457,7 +2183,7 @@ function App() {
                   {recentDocuments.length > 0 ? (
                     recentDocuments.map((document, index) => (
                       <div className="aside-recent-document" key={`${document.filename}-${index}`}>
-                        <strong>{document.filename}</strong>
+                        <strong>{document.displayName || document.filename}</strong>
                         <small>
                           {document.status}
                           {typeof document.pages === "number" ? ` · ${document.pages} pages` : ""}
@@ -1472,6 +2198,21 @@ function App() {
             </aside>
           </section>
         )}
+
+        {activeNav === "Document Access" && (
+          <DocumentAccessPanel
+            documents={authorizedDocuments}
+            selectedSource={fileName}
+            onSelectSource={handleSelectAuthorizedDocument}
+            onRefreshDocuments={loadAuthorizedDocuments}
+          />
+        )}
+
+        {activeNav === "User Management" && canViewUsers && <UserManagementPanel />}
+
+        {activeNav === "Employee Activity" && canViewUsers && <EmployeeActivityPanel />}
+
+        {activeNav === "Audit Logs" && canViewAudit && <AuditLogsPanel />}
 
         {activeNav === "AI Workflows" && (
           <section className="workflow-page">
@@ -1490,7 +2231,11 @@ function App() {
         )}
 
         {/* ANALYSIS RESULT */}
-        {(answer || uploadStatus) && (
+        {(answer || uploadStatus) &&
+          effectiveNav !== "Document Access" &&
+          effectiveNav !== "User Management" &&
+          effectiveNav !== "Employee Activity" &&
+          effectiveNav !== "Audit Logs" && (
           <section className="result-panel">
 
             <div className="result-header">
@@ -1517,7 +2262,7 @@ function App() {
                 <div className="extraction-stats">
                   <div>
                     <span>Filename</span>
-                    <strong>{documentReport.filename}</strong>
+                    <strong>{documentReport.displayName || documentReport.filename}</strong>
                   </div>
                   <div>
                     <span>PDF pages</span>
@@ -1666,7 +2411,7 @@ function App() {
                       key={`${source.chunk_id || "source"}-${index}`}
                     >
                       <header>
-                        <strong>{source.source || "Uploaded document"}</strong>
+                        <strong>{source.display_name || source.source || "Uploaded document"}</strong>
                         <span>{formatPageLabel(source.page)}</span>
                       </header>
                       <pre>{source.text || "No evidence text was returned for this reference."}</pre>
@@ -1741,6 +2486,10 @@ function App() {
         )}
 
         {/* CHAT */}
+        {effectiveNav !== "Document Access" &&
+          effectiveNav !== "User Management" &&
+          effectiveNav !== "Employee Activity" &&
+          effectiveNav !== "Audit Logs" && (
         <section className="chat-panel" id="chat-section">
 
           <div className="chat-header">
@@ -1749,12 +2498,31 @@ function App() {
               <span className="section-label">04 / ASSISTANT</span>
               <h3>Ask Industrial AI</h3>
               <p>
-                Query your private industrial knowledge base.
+                {searchScope === "single" && fileName
+                  ? `Searching only selected document: ${visibleFileLabel}`
+                  : `Searching across all ${authorizedDocuments.length} authorized industrial documents.`}
               </p>
             </div>
 
-            <div className="chat-model">
-              ◉ PRIVATE AI · ON-PREMISE
+            <div className="chat-header-controls">
+              <select
+                aria-label="Search scope"
+                className="chat-scope-select"
+                value={searchScope === "single" && fileName ? "single" : "all"}
+                onChange={(e) => setSearchScope(e.target.value)}
+              >
+                <option value="all">
+                  All Authorized Documents ({authorizedDocuments.length})
+                </option>
+                {fileName && (
+                  <option value="single">
+                    Only Selected: {visibleFileLabel}
+                  </option>
+                )}
+              </select>
+              <div className="chat-model">
+                ◉ PRIVATE AI · ON-PREMISE
+              </div>
             </div>
 
           </div>
@@ -1792,7 +2560,7 @@ function App() {
                   <div className="conversation-empty">
                     <span className="conversation-mark">◉</span>
                     <h4>Ask your industrial knowledge base</h4>
-                    <p>Responses draw on the documents available in your workspace.</p>
+                    <p>Responses search all authorized company documents automatically.</p>
                   </div>
                 ) : (
                   [...chatHistory].reverse().map((item, index) => (
@@ -1804,6 +2572,15 @@ function App() {
                       </div>
                     </article>
                   ))
+                )}
+                {loading && answer && (
+                  <article className="conversation-turn">
+                    <div className="user-message"><span>YOU</span><p>{question}</p></div>
+                    <div className="assistant-message">
+                      <span className="assistant-label">INDUSTRIAL AI <i>STREAMING</i></span>
+                      <ReactMarkdown>{answer}</ReactMarkdown>
+                    </div>
+                  </article>
                 )}
                 {loading && (
                   <div className="processing-indicator">
@@ -1824,7 +2601,7 @@ function App() {
                   answerSources.map((source, index) => (
                     <article className="context-source" key={`${source.chunk_id || "source"}-${index}`}>
                       <span>REF {String(index + 1).padStart(2, "0")}</span>
-                      <strong>{source.source || "Indexed document"}</strong>
+                      <strong>{source.display_name || source.source || "Indexed document"}</strong>
                       <small>{formatPageLabel(source.page)}</small>
                       <p>{excerptText(source.text, 150)}</p>
                       {source.document_type === "pdf" && (
@@ -1908,6 +2685,7 @@ function App() {
           </div>
 
         </section>
+          )}
 
         {/* FOOTER */}
         <footer>

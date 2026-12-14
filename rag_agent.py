@@ -57,11 +57,14 @@ async def main():
         return
 
     context_parts = []
-    for item in items:
+    for evidence_number, item in enumerate(items, start=1):
         meta = item.get("metadata") or {}
         page = meta.get("page")
-        label = f"Page {page}" if page is not None else "Document"
-        context_parts.append(f"[{meta.get('source', source)} - {label}]\n{item['document']}")
+        page_label = str(page) if page is not None else "not provided"
+        context_parts.append(
+            f"[EVIDENCE {evidence_number} | SOURCE: {meta.get('source', source)} "
+            f"| PHYSICAL PDF PAGE: {page_label}]\n{item['document']}"
+        )
     context = "\n\n---\n\n".join(context_parts)
 
     model_client = OllamaChatCompletionClient(
@@ -79,8 +82,10 @@ async def main():
         name="technical_analyst",
         model_client=model_client,
         system_message=(
-            "You are a technical research analyst. Extract exact facts, numbers, "
-            "and page references from the document context only. Do not invent information."
+            "Extract only facts directly supported by the supplied industrial document evidence. "
+            "Preserve exact values, signs, units, equipment identifiers, and dates. Distinguish "
+            "qualification criteria from proposed-plant specifications. Note missing facts and "
+            "conflicting values with their page labels. Do not infer or invent information."
         ),
     )
 
@@ -88,9 +93,11 @@ async def main():
         name="finalizer",
         model_client=model_client,
         system_message=(
-            "You are the final answer agent. Synthesize the analyst's findings using ONLY "
-            "the provided document context. Cite page numbers when available. "
-            'If unavailable, say: "I could not find this information in the uploaded document."'
+            "Answer the exact question concisely using only analyst findings supported by the "
+            "provided document context. Preserve exact values and units, cite available page labels, "
+            "and distinguish explicit facts from inferences. State conflicts instead of silently "
+            "selecting a value. If requested evidence is missing, say it is not available in the "
+            "retrieved document context. Never invent details."
         ),
     )
 
@@ -100,9 +107,10 @@ async def main():
     )
 
     task = (
-        f"Document Context:\n{context}\n\n"
-        f"User Question:\n{question}\n\n"
-        "Answer the question concisely using ONLY the document context."
+        f"RETRIEVED DOCUMENT EVIDENCE:\n{context}\n\n"
+        f"QUESTION:\n{question}\n\n"
+        "Answer each requested part using only directly supported evidence. Keep exact values and "
+        "units, cite page labels, and identify any conflict or missing information."
     )
 
     agent_start = time.perf_counter()
